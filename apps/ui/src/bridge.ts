@@ -1,0 +1,337 @@
+import type {
+  CreateProjectInput,
+  CreateRunInput,
+  CreateThreadInput,
+  Project,
+  ProviderProfile,
+  ProviderTestResult,
+  ResolveApprovalInput,
+  Run,
+  RunEvent,
+  SaveSettingsInput,
+  SaveProviderInput,
+  Snapshot,
+  Thread
+} from "@mcodex/shared";
+
+interface DesktopApi {
+  getSnapshot(): Promise<Snapshot>;
+  createProject(input: CreateProjectInput): Promise<Project>;
+  createThread(input: CreateThreadInput): Promise<Thread>;
+  createRun(input: CreateRunInput): Promise<Run>;
+  retryRun(runId: string): Promise<Run>;
+  saveProvider(input: SaveProviderInput): Promise<ProviderProfile>;
+  saveSettings(input: SaveSettingsInput): Promise<Snapshot["settings"]>;
+  testProvider(providerId: string): Promise<ProviderTestResult>;
+  resolveApproval(input: ResolveApprovalInput): Promise<void>;
+  pickWorkspace(): Promise<string | null>;
+  openPath(targetPath: string): Promise<string>;
+  onSnapshot(listener: (snapshot: Snapshot) => void): () => void;
+  onEvent(listener: (event: RunEvent) => void): () => void;
+}
+
+declare global {
+  interface Window {
+    mcodex?: DesktopApi;
+  }
+}
+
+const now = () => new Date().toISOString();
+const isLikelyElectron = typeof navigator !== "undefined" && navigator.userAgent.includes("Electron");
+
+function createMockApi(): DesktopApi {
+  let snapshot: Snapshot = {
+    projects: [
+      {
+        id: "project_demo",
+        name: "Demo Workspace",
+        workspacePath: "D:\\demo\\workspace",
+        defaultBranch: "main",
+        preferredEditor: "vscode",
+        createdAt: now(),
+        updatedAt: now()
+      }
+    ],
+    threads: [
+      {
+        id: "thread_demo",
+        projectId: "project_demo",
+        title: "Parity build thread",
+        createdAt: now(),
+        updatedAt: now()
+      }
+    ],
+    runs: [],
+    approvals: [],
+    artifacts: [],
+    providers: [
+      {
+        id: "provider_openai",
+        label: "OpenAI",
+        kind: "openai-cloud",
+        endpoint: "https://api.openai.com/v1",
+        defaultModel: "gpt-5.1-codex",
+        apiKeyRef: "OPENAI_API_KEY",
+        capabilities: { streaming: true, toolCalls: true, jsonMode: true, vision: true },
+        enabled: true
+      },
+      {
+        id: "provider_lm_studio",
+        label: "LM Studio",
+        kind: "lm-studio",
+        endpoint: "http://localhost:1234/v1",
+        defaultModel: "",
+        capabilities: { streaming: true, toolCalls: false, jsonMode: true, vision: false },
+        enabled: true
+      }
+    ],
+    leases: [],
+    agentProfiles: [],
+    settings: {
+      dataDir: "app-data",
+      pythonPath: "C:\\Users\\Aditya\\AppData\\Local\\Programs\\Python\\Python311\\python.exe",
+      defaultProviderId: "provider_openai",
+      defaultModel: "gpt-5.1-codex",
+      cachedWebAccess: "manual"
+    }
+  };
+
+  const snapshotListeners = new Set<(value: Snapshot) => void>();
+  const eventListeners = new Set<(value: RunEvent) => void>();
+
+  const publishSnapshot = () => {
+    for (const listener of snapshotListeners) {
+      listener(snapshot);
+    }
+  };
+
+  const publishEvent = (event: RunEvent) => {
+    for (const listener of eventListeners) {
+      listener(event);
+    }
+  };
+
+  return {
+    async getSnapshot() {
+      return snapshot;
+    },
+    async createProject(input) {
+      const project: Project = {
+        id: `project_${Date.now()}`,
+        name: input.name,
+        workspacePath: input.workspacePath,
+        defaultBranch: input.defaultBranch || "main",
+        preferredEditor: input.preferredEditor || "vscode",
+        createdAt: now(),
+        updatedAt: now()
+      };
+      snapshot = { ...snapshot, projects: [project, ...snapshot.projects] };
+      publishSnapshot();
+      return project;
+    },
+    async createThread(input) {
+      const thread: Thread = {
+        id: `thread_${Date.now()}`,
+        projectId: input.projectId,
+        title: input.title,
+        createdAt: now(),
+        updatedAt: now()
+      };
+      snapshot = { ...snapshot, threads: [thread, ...snapshot.threads] };
+      publishSnapshot();
+      return thread;
+    },
+    async createRun(input) {
+      const run: Run = {
+        id: `run_${Date.now()}`,
+        threadId: input.threadId,
+        projectId:
+          snapshot.threads.find((thread) => thread.id === input.threadId)?.projectId ||
+          "project_demo",
+        goal: input.goal,
+        mode: input.mode,
+        stage: "planning",
+        status: "running",
+        providerId: input.providerId,
+        model: input.model || snapshot.settings.defaultModel,
+        approvalIds: [],
+        artifactIds: [],
+        createdAt: now(),
+        updatedAt: now()
+      };
+      snapshot = { ...snapshot, runs: [run, ...snapshot.runs] };
+      publishSnapshot();
+      publishEvent({
+        id: `event_${Date.now()}`,
+        runId: run.id,
+        timestamp: now(),
+        source: "planner",
+        kind: "status",
+        message: "Mock runtime created a run. Launch Electron with a live bridge to use the real core service."
+      });
+      return run;
+    },
+    async retryRun(runId) {
+      const previousRun = snapshot.runs.find((run) => run.id === runId);
+      if (!previousRun) {
+        throw new Error("Run not found.");
+      }
+      const run: Run = {
+        id: `run_${Date.now()}`,
+        threadId: previousRun.threadId,
+        projectId: previousRun.projectId,
+        goal: previousRun.goal,
+        mode: previousRun.mode,
+        stage: "planning",
+        status: "running",
+        providerId: previousRun.providerId,
+        model: previousRun.model || snapshot.settings.defaultModel,
+        approvalIds: [],
+        artifactIds: [],
+        createdAt: now(),
+        updatedAt: now()
+      };
+      snapshot = { ...snapshot, runs: [run, ...snapshot.runs] };
+      publishSnapshot();
+      publishEvent({
+        id: `event_${Date.now()}`,
+        runId: run.id,
+        timestamp: now(),
+        source: "planner",
+        kind: "status",
+        message: "Mock retry created a run. Launch Electron with a live bridge to use the real core service."
+      });
+      return run;
+    },
+    async saveProvider(input) {
+      const provider: ProviderProfile = {
+        id: input.id || `provider_${Date.now()}`,
+        label: input.label,
+        kind: input.kind,
+        endpoint: input.endpoint,
+        defaultModel: input.defaultModel,
+        apiKeyRef: input.apiKeyRef,
+        headers: input.headers,
+        capabilities: { streaming: true, toolCalls: false, jsonMode: true, vision: false },
+        enabled: input.enabled ?? true
+      };
+      snapshot = {
+        ...snapshot,
+        providers: [provider, ...snapshot.providers.filter((entry) => entry.id !== provider.id)]
+      };
+      publishSnapshot();
+      return provider;
+    },
+    async saveSettings(input) {
+      snapshot = {
+        ...snapshot,
+        settings: {
+          ...snapshot.settings,
+          ...input
+        }
+      };
+      publishSnapshot();
+      return snapshot.settings;
+    },
+    async testProvider(providerId) {
+      const models =
+        providerId === "provider_lm_studio"
+          ? ["qwen2.5-coder-7b-instruct", "deepseek-r1-distill-qwen-7b"]
+          : ["gpt-5.1-codex"];
+      return {
+        ok: true,
+        message: "Mock UI mode: provider tests run only on the live Electron bridge.",
+        models
+      };
+    },
+    async resolveApproval() {
+      return;
+    },
+    async pickWorkspace() {
+      return null;
+    },
+    async openPath() {
+      return "";
+    },
+    onSnapshot(listener) {
+      snapshotListeners.add(listener);
+      return () => snapshotListeners.delete(listener);
+    },
+    onEvent(listener) {
+      eventListeners.add(listener);
+      return () => eventListeners.delete(listener);
+    }
+  };
+}
+
+function createUnavailableApi(): DesktopApi {
+  const emptySnapshot: Snapshot = {
+    projects: [],
+    threads: [],
+    runs: [],
+    approvals: [],
+    artifacts: [],
+    providers: [],
+    leases: [],
+    agentProfiles: [],
+    settings: {
+      dataDir: "",
+      cachedWebAccess: "manual"
+    }
+  };
+
+  return {
+    async getSnapshot() {
+      return emptySnapshot;
+    },
+    async createProject() {
+      throw new Error("Desktop bridge unavailable. The preload script did not attach.");
+    },
+    async createThread() {
+      throw new Error("Desktop bridge unavailable. The preload script did not attach.");
+    },
+    async createRun() {
+      throw new Error("Desktop bridge unavailable. The preload script did not attach.");
+    },
+    async retryRun() {
+      throw new Error("Desktop bridge unavailable. The preload script did not attach.");
+    },
+    async saveProvider() {
+      throw new Error("Desktop bridge unavailable. The preload script did not attach.");
+    },
+    async saveSettings() {
+      throw new Error("Desktop bridge unavailable. The preload script did not attach.");
+    },
+    async testProvider() {
+      return {
+        ok: false,
+        message: "Desktop bridge unavailable. The preload script did not attach.",
+        models: []
+      };
+    },
+    async resolveApproval() {
+      throw new Error("Desktop bridge unavailable. The preload script did not attach.");
+    },
+    async pickWorkspace() {
+      throw new Error("Desktop bridge unavailable. The preload script did not attach.");
+    },
+    async openPath() {
+      throw new Error("Desktop bridge unavailable. The preload script did not attach.");
+    },
+    onSnapshot() {
+      return () => undefined;
+    },
+    onEvent() {
+      return () => undefined;
+    }
+  };
+}
+
+export const bridgeMode: "live" | "mock" | "missing" = window.mcodex
+  ? "live"
+  : isLikelyElectron
+    ? "missing"
+    : "mock";
+
+export const desktopApi: DesktopApi =
+  window.mcodex ?? (bridgeMode === "mock" ? createMockApi() : createUnavailableApi());

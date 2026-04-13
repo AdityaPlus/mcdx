@@ -1,0 +1,424 @@
+{
+  "projects": [
+    {
+      "id": "project_e99a7acb-3c3f-4e09-a952-134a1dc2b5b9",
+      "name": "Demo",
+      "workspacePath": "D:\\my-projects\\my-codex\\mcodex\\tmp-test-workspace",
+      "defaultBranch": "main",
+      "preferredEditor": "vscode",
+      "createdAt": "2026-04-04T04:31:08.832Z",
+      "updatedAt": "2026-04-04T04:31:08.832Z"
+    }
+  ],
+  "threads": [
+    {
+      "id": "thread_d65ede77-e3fd-4d06-aa11-2036012abb48",
+      "projectId": "project_e99a7acb-3c3f-4e09-a952-134a1dc2b5b9",
+      "title": "Demo run",
+      "createdAt": "2026-04-04T04:31:08.921Z",
+      "updatedAt": "2026-04-04T04:31:08.929Z",
+      "lastRunId": "run_41b9f860-7004-48e6-9882-3a3b30881aad"
+    }
+  ],
+  "runs": [
+    {
+      "id": "run_41b9f860-7004-48e6-9882-3a3b30881aad",
+      "threadId": "thread_d65ede77-e3fd-4d06-aa11-2036012abb48",
+      "projectId": "project_e99a7acb-3c3f-4e09-a952-134a1dc2b5b9",
+      "goal": "Create a starter app and verify it runs",
+      "mode": "code",
+      "stage": "error",
+      "status": "error",
+      "providerId": "provider_671cc0e1-49cf-4729-9343-35e16aeb22c4",
+      "model": "fake-model",
+      "approvalIds": [
+        "approval_dd23b58f-0223-4e43-a96b-086b2a119db3",
+        "approval_5b066635-9b2f-49b0-8312-237942f1539b",
+        "approval_9488e675-cc9d-4b37-a8a2-67ad3d96cc71"
+      ],
+      "artifactIds": [
+        "artifact_a6fd406c-417c-4377-9be0-9b73539ebc42",
+        "artifact_5e0169be-43a0-4d4b-b867-e90f9b580ef0",
+        "artifact_bdadf390-4db3-4d7e-bec2-bb5ae02f1151",
+        "artifact_53a198e2-0e55-477d-936f-83031cc3749e",
+        "artifact_fe32e070-04f5-47c1-83e7-71c94d9dbdb9",
+        "artifact_43a014b8-880b-4ef2-9fd3-5be52f007243",
+        "artifact_9599f4f6-f9e5-40d9-b108-360a74423280",
+        "artifact_07d733b4-2c65-46f7-9000-028ee41a2e9b",
+        "artifact_fdda24c6-10a8-4070-8209-5c89c672c99a",
+        "artifact_a099ce9c-a845-4aab-ae27-2ca95f39dcd3"
+      ],
+      "createdAt": "2026-04-04T04:31:08.929Z",
+      "updatedAt": "2026-04-04T04:31:09.459Z",
+      "leaseId": "lease_7343022f-2584-4f39-b317-301d98d80e4c"
+    }
+  ],
+  "events": [
+    {
+      "id": "event_b3ca7b59-ae2b-4248-9e57-cc0cfb406c11",
+      "runId": "run_41b9f860-7004-48e6-9882-3a3b30881aad",
+      "timestamp": "2026-04-04T04:31:09.459Z",
+      "source": "system",
+      "kind": "log",
+      "message": "Command failed: node -e \"const app = require('./src/app.js'); console.log(app.main())\""
+    },
+    {
+      "id": "event_d305aac4-671a-4366-99a6-127a86802b7a",
+      "runId": "run_41b9f860-7004-48e6-9882-3a3b30881aad",
+      "timestamp": "2026-04-04T04:31:09.458Z",
+      "source": "system",
+      "kind": "approval",
+      "message": "Approval granted: Run command: node -e \"const app = require('./src/app.js'); console.log(app.main())\""
+    },
+    {
+      "id": "event_1cd239da-ec81-4a15-8f7a-92b4a6a78110",
+      "runId": "run_41b9f860-7004-48e6-9882-3a3b30881aad",
+      "timestamp": "2026-04-04T04:31:09.307Z",
+      "source": "system",
+      "kind": "approval",
+      "message": "Waiting for approval: Run command: node -e \"const app = require('./src/app.js'); console.log(app.main())\""
+    },
+    {
+      "id": "event_a7dea6a4-a926-4843-b32f-d5144b513cd7",
+      "runId": "run_41b9f860-7004-48e6-9882-3a3b30881aad",
+      "timestamp": "2026-04-04T04:31:09.299Z",
+      "source": "worker",
+      "kind": "decision",
+      "message": "Wrote src/app.js"
+    },
+    {
+      "id": "event_b94acfee-1e2d-4cc1-99f4-de05b1fe433d",
+      "runId": "run_41b9f860-7004-48e6-9882-3a3b30881aad",
+      "timestamp": "2026-04-04T04:31:09.298Z",
+      "source": "system",
+      "kind": "approval",
+      "message": "Approval granted: Write src/app.js"
+    },
+    {
+      "id": "event_4febf70e-42f2-4217-9fe4-4bc9a7b2157e",
+      "runId": "run_41b9f860-7004-48e6-9882-3a3b30881aad",
+      "timestamp": "2026-04-04T04:31:09.117Z",
+      "source": "system",
+      "kind": "approval",
+      "message": "Waiting for approval: Write src/app.js"
+    },
+    {
+      "id": "event_98e574b5-d298-46a2-adac-485aaa1a6de0",
+      "runId": "run_41b9f860-7004-48e6-9882-3a3b30881aad",
+      "timestamp": "2026-04-04T04:31:09.101Z",
+      "source": "worker",
+      "kind": "status",
+      "message": "Inspecting workspace."
+    },
+    {
+      "id": "event_ad2cd0cc-6e19-47f9-b985-9bea0af31a23",
+      "runId": "run_41b9f860-7004-48e6-9882-3a3b30881aad",
+      "timestamp": "2026-04-04T04:31:09.094Z",
+      "source": "system",
+      "kind": "status",
+      "message": "Workspace prepared in direct mode."
+    },
+    {
+      "id": "event_c415e023-3b68-4122-b184-edcc1f3df0d0",
+      "runId": "run_41b9f860-7004-48e6-9882-3a3b30881aad",
+      "timestamp": "2026-04-04T04:31:09.092Z",
+      "source": "system",
+      "kind": "approval",
+      "message": "Approval granted: Prepare execution workspace"
+    },
+    {
+      "id": "event_e0f1c939-5253-4096-96e4-998985a6bdd1",
+      "runId": "run_41b9f860-7004-48e6-9882-3a3b30881aad",
+      "timestamp": "2026-04-04T04:31:08.989Z",
+      "source": "system",
+      "kind": "approval",
+      "message": "Waiting for workspace preparation approval."
+    },
+    {
+      "id": "event_91071668-abc4-4a34-b94f-e55e0a8ec8e3",
+      "runId": "run_41b9f860-7004-48e6-9882-3a3b30881aad",
+      "timestamp": "2026-04-04T04:31:08.979Z",
+      "source": "critic",
+      "kind": "status",
+      "message": "Collecting checkpoints."
+    },
+    {
+      "id": "event_99bc509a-06f8-48e0-a82f-7f39b63e5fda",
+      "runId": "run_41b9f860-7004-48e6-9882-3a3b30881aad",
+      "timestamp": "2026-04-04T04:31:08.967Z",
+      "source": "planner",
+      "kind": "status",
+      "message": "Breaking work into tasks."
+    },
+    {
+      "id": "event_bd5243cd-20e7-4ae6-9b06-1d24e35b729f",
+      "runId": "run_41b9f860-7004-48e6-9882-3a3b30881aad",
+      "timestamp": "2026-04-04T04:31:08.964Z",
+      "source": "architect",
+      "kind": "status",
+      "message": "Designing architecture."
+    },
+    {
+      "id": "event_77d40306-401c-4b6f-8d11-dac4bbd41095",
+      "runId": "run_41b9f860-7004-48e6-9882-3a3b30881aad",
+      "timestamp": "2026-04-04T04:31:08.936Z",
+      "source": "pm",
+      "kind": "status",
+      "message": "Generating spec."
+    },
+    {
+      "id": "event_d1243f09-9112-4377-950b-6533131248c2",
+      "runId": "run_41b9f860-7004-48e6-9882-3a3b30881aad",
+      "timestamp": "2026-04-04T04:31:08.929Z",
+      "source": "system",
+      "kind": "status",
+      "message": "Run created in code mode."
+    }
+  ],
+  "approvals": [
+    {
+      "id": "approval_9488e675-cc9d-4b37-a8a2-67ad3d96cc71",
+      "runId": "run_41b9f860-7004-48e6-9882-3a3b30881aad",
+      "title": "Run command: node -e \"const app = require('./src/app.js'); console.log(app.main())\"",
+      "description": "Execute \"node -e \"const app = require('./src/app.js'); console.log(app.main())\"\". Reason: Smoke test the generated file",
+      "tool": "shell",
+      "risk": "high",
+      "scope": "D:\\my-projects\\my-codex\\mcodex\\tmp-test-workspace",
+      "payload": "{\"kind\":\"shell\",\"command\":\"node -e \\\"const app = require('./src/app.js'); console.log(app.main())\\\"\",\"reason\":\"Smoke test the generated file\"}",
+      "status": "approved",
+      "createdAt": "2026-04-04T04:31:09.307Z",
+      "resolvedAt": "2026-04-04T04:31:09.458Z"
+    },
+    {
+      "id": "approval_5b066635-9b2f-49b0-8312-237942f1539b",
+      "runId": "run_41b9f860-7004-48e6-9882-3a3b30881aad",
+      "title": "Write src/app.js",
+      "description": "Apply AI-generated changes to src/app.js. Reason: Starter application file",
+      "tool": "write",
+      "risk": "medium",
+      "scope": "D:\\my-projects\\my-codex\\mcodex\\tmp-test-workspace",
+      "payload": "{\"kind\":\"write\",\"path\":\"src/app.js\",\"reason\":\"Starter application file\",\"content\":\"exports.main = function main() {\\n  return 'hello from mcodex';\\n};\\n\"}",
+      "status": "approved",
+      "createdAt": "2026-04-04T04:31:09.117Z",
+      "resolvedAt": "2026-04-04T04:31:09.298Z",
+      "executedAt": "2026-04-04T04:31:09.299Z"
+    },
+    {
+      "id": "approval_dd23b58f-0223-4e43-a96b-086b2a119db3",
+      "runId": "run_41b9f860-7004-48e6-9882-3a3b30881aad",
+      "title": "Prepare execution workspace",
+      "description": "Create an isolated worktree when possible, or use the direct workspace if this is not a git repository.",
+      "tool": "worktree",
+      "risk": "medium",
+      "scope": "D:\\my-projects\\my-codex\\mcodex\\tmp-test-workspace",
+      "status": "approved",
+      "createdAt": "2026-04-04T04:31:08.989Z",
+      "resolvedAt": "2026-04-04T04:31:09.092Z",
+      "executedAt": "2026-04-04T04:31:09.125Z"
+    }
+  ],
+  "artifacts": [
+    {
+      "id": "artifact_a099ce9c-a845-4aab-ae27-2ca95f39dcd3",
+      "runId": "run_41b9f860-7004-48e6-9882-3a3b30881aad",
+      "kind": "log",
+      "label": "Command: node -e \"const app = require('./src/app.js'); console.log(app.main())\"",
+      "content": "Reason: Smoke test the generated file\nSuccess: false\nExit code: unknown\nCWD: D:\\my-projects\\my-codex\\mcodex\\tmp-test-workspace\n\nspawn EPERM",
+      "createdAt": "2026-04-04T04:31:09.459Z"
+    },
+    {
+      "id": "artifact_fdda24c6-10a8-4070-8209-5c89c672c99a",
+      "runId": "run_41b9f860-7004-48e6-9882-3a3b30881aad",
+      "kind": "note",
+      "label": "Wrote src/app.js",
+      "content": "Reason: Starter application file\nWritten to: D:\\my-projects\\my-codex\\mcodex\\tmp-test-workspace\\src\\app.js",
+      "createdAt": "2026-04-04T04:31:09.299Z"
+    },
+    {
+      "id": "artifact_07d733b4-2c65-46f7-9000-028ee41a2e9b",
+      "runId": "run_41b9f860-7004-48e6-9882-3a3b30881aad",
+      "kind": "plan",
+      "label": "Execution Queue",
+      "content": "[\n  {\n    \"kind\": \"write\",\n    \"path\": \"src/app.js\",\n    \"reason\": \"Starter application file\",\n    \"content\": \"exports.main = function main() {\\n  return 'hello from mcodex';\\n};\\n\"\n  },\n  {\n    \"kind\": \"shell\",\n    \"command\": \"node -e \\\"const app = require('./src/app.js'); console.log(app.main())\\\"\",\n    \"reason\": \"Smoke test the generated file\"\n  }\n]",
+      "createdAt": "2026-04-04T04:31:09.111Z"
+    },
+    {
+      "id": "artifact_9599f4f6-f9e5-40d9-b108-360a74423280",
+      "runId": "run_41b9f860-7004-48e6-9882-3a3b30881aad",
+      "kind": "plan",
+      "label": "Execution Plan",
+      "content": "{\n  \"summary\": \"Create starter JavaScript file and run a smoke command\",\n  \"files\": [\n    {\n      \"path\": \"src/app.js\",\n      \"reason\": \"Starter application file\",\n      \"content\": \"exports.main = function main() {\\n  return 'hello from mcodex';\\n};\\n\"\n    }\n  ],\n  \"commands\": [\n    {\n      \"command\": \"node -e \\\"const app = require('./src/app.js'); console.log(app.main())\\\"\",\n      \"reason\": \"Smoke test the generated file\"\n    }\n  ],\n  \"validation\": [\n    \"Command prints the generated message\"\n  ]\n}",
+      "createdAt": "2026-04-04T04:31:09.111Z"
+    },
+    {
+      "id": "artifact_43a014b8-880b-4ef2-9fd3-5be52f007243",
+      "runId": "run_41b9f860-7004-48e6-9882-3a3b30881aad",
+      "kind": "note",
+      "label": "Workspace Context",
+      "content": "Workspace: D:\\my-projects\\my-codex\\mcodex\\tmp-test-workspace\nFile tree:\n- README.md\n\nFile: README.md\n```\n# Demo\n\n```",
+      "createdAt": "2026-04-04T04:31:09.109Z"
+    },
+    {
+      "id": "artifact_fe32e070-04f5-47c1-83e7-71c94d9dbdb9",
+      "runId": "run_41b9f860-7004-48e6-9882-3a3b30881aad",
+      "kind": "note",
+      "label": "Workspace Ready",
+      "content": "Mode: direct\nPath: D:\\my-projects\\my-codex\\mcodex\\tmp-test-workspace\nBranch: direct-workspace",
+      "createdAt": "2026-04-04T04:31:09.094Z"
+    },
+    {
+      "id": "artifact_53a198e2-0e55-477d-936f-83031cc3749e",
+      "runId": "run_41b9f860-7004-48e6-9882-3a3b30881aad",
+      "kind": "note",
+      "label": "Execution Checkpoints",
+      "content": "{\n  \"approvals\": [\n    \"Workspace creation\",\n    \"File write\",\n    \"Command run\"\n  ],\n  \"testFocus\": [\n    \"Smoke command\"\n  ],\n  \"cautions\": [\n    \"None\"\n  ]\n}",
+      "createdAt": "2026-04-04T04:31:08.989Z"
+    },
+    {
+      "id": "artifact_bdadf390-4db3-4d7e-bec2-bb5ae02f1151",
+      "runId": "run_41b9f860-7004-48e6-9882-3a3b30881aad",
+      "kind": "plan",
+      "label": "Task Plan",
+      "content": "{\n  \"tasks\": [\n    \"Write app file\",\n    \"Run a smoke command\"\n  ],\n  \"milestones\": [\n    \"Code ready\"\n  ],\n  \"validation\": [\n    \"Command completes\"\n  ]\n}",
+      "createdAt": "2026-04-04T04:31:08.979Z"
+    },
+    {
+      "id": "artifact_5e0169be-43a0-4d4b-b867-e90f9b580ef0",
+      "runId": "run_41b9f860-7004-48e6-9882-3a3b30881aad",
+      "kind": "plan",
+      "label": "Architecture",
+      "content": "{\n  \"components\": [\n    \"Single file app\"\n  ],\n  \"dataFlow\": [\n    \"Input to output\"\n  ],\n  \"risks\": [\n    \"Minimal\"\n  ],\n  \"rollout\": [\n    \"Local only\"\n  ]\n}",
+      "createdAt": "2026-04-04T04:31:08.967Z"
+    },
+    {
+      "id": "artifact_a6fd406c-417c-4377-9be0-9b73539ebc42",
+      "runId": "run_41b9f860-7004-48e6-9882-3a3b30881aad",
+      "kind": "plan",
+      "label": "Spec",
+      "content": "{\n  \"summary\": \"Build a demo app\",\n  \"goals\": [\n    \"Create a starter file\"\n  ],\n  \"constraints\": [\n    \"Keep it small\"\n  ],\n  \"acceptanceCriteria\": [\n    \"Workspace contains starter code\"\n  ]\n}",
+      "createdAt": "2026-04-04T04:31:08.964Z"
+    }
+  ],
+  "providers": [
+    {
+      "id": "provider_671cc0e1-49cf-4729-9343-35e16aeb22c4",
+      "label": "Fake Provider",
+      "kind": "openai-compatible",
+      "endpoint": "http://127.0.0.1:4012/v1",
+      "defaultModel": "fake-model",
+      "capabilities": {
+        "streaming": true,
+        "toolCalls": true,
+        "jsonMode": true,
+        "vision": true
+      },
+      "enabled": true
+    },
+    {
+      "id": "provider_openai",
+      "label": "OpenAI",
+      "kind": "openai-cloud",
+      "endpoint": "https://api.openai.com/v1",
+      "defaultModel": "gpt-5.1-codex",
+      "apiKeyRef": "OPENAI_API_KEY",
+      "capabilities": {
+        "streaming": true,
+        "toolCalls": true,
+        "jsonMode": true,
+        "vision": true
+      },
+      "enabled": true
+    },
+    {
+      "id": "provider_lm_studio",
+      "label": "LM Studio",
+      "kind": "lm-studio",
+      "endpoint": "http://localhost:1234/v1",
+      "defaultModel": "local-model",
+      "capabilities": {
+        "streaming": true,
+        "toolCalls": false,
+        "jsonMode": true,
+        "vision": false
+      },
+      "enabled": false
+    },
+    {
+      "id": "provider_ollama",
+      "label": "Ollama",
+      "kind": "ollama",
+      "endpoint": "http://localhost:11434/v1",
+      "defaultModel": "qwen2.5-coder:7b",
+      "capabilities": {
+        "streaming": true,
+        "toolCalls": false,
+        "jsonMode": true,
+        "vision": false
+      },
+      "enabled": false
+    }
+  ],
+  "leases": [
+    {
+      "id": "lease_7343022f-2584-4f39-b317-301d98d80e4c",
+      "projectId": "project_e99a7acb-3c3f-4e09-a952-134a1dc2b5b9",
+      "runId": "run_41b9f860-7004-48e6-9882-3a3b30881aad",
+      "baseBranch": "direct",
+      "worktreePath": "D:\\my-projects\\my-codex\\mcodex\\tmp-test-workspace",
+      "branchName": "direct-workspace",
+      "mode": "direct",
+      "status": "ready",
+      "createdAt": "2026-04-04T04:31:09.094Z"
+    }
+  ],
+  "agentProfiles": [
+    {
+      "role": "pm",
+      "providerId": "provider_openai",
+      "model": "gpt-5.1-codex",
+      "reasoning": "medium",
+      "systemPrompt": "Turn prompts into structured specs."
+    },
+    {
+      "role": "architect",
+      "providerId": "provider_openai",
+      "model": "gpt-5.1-codex",
+      "reasoning": "medium",
+      "systemPrompt": "Design safe, practical architectures."
+    },
+    {
+      "role": "planner",
+      "providerId": "provider_openai",
+      "model": "gpt-5.1-codex",
+      "reasoning": "medium",
+      "systemPrompt": "Create clear task plans with dependencies."
+    },
+    {
+      "role": "worker",
+      "providerId": "provider_openai",
+      "model": "gpt-5.1-codex",
+      "reasoning": "medium",
+      "systemPrompt": "Implement changes carefully and explain decisions."
+    },
+    {
+      "role": "qa",
+      "providerId": "provider_openai",
+      "model": "gpt-5.1-codex",
+      "reasoning": "medium",
+      "systemPrompt": "Design focused test coverage and validation."
+    },
+    {
+      "role": "critic",
+      "providerId": "provider_openai",
+      "model": "gpt-5.1-codex",
+      "reasoning": "medium",
+      "systemPrompt": "Find the most important failure modes and risks."
+    }
+  ],
+  "settings": {
+    "dataDir": "D:\\my-projects\\my-codex\\mcodex\\tmp-test-data",
+    "cachedWebAccess": "manual",
+    "defaultProviderId": "provider_openai",
+    "defaultModel": "gpt-5.1-codex"
+  }
+}

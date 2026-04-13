@@ -1,0 +1,239 @@
+import { mkdir, readFile, readdir, rename, stat, writeFile } from "node:fs/promises";
+import path from "node:path";
+
+const IGNORED_DIRS = new Set([
+  ".git",
+  "node_modules",
+  "dist",
+  "build",
+  ".next",
+  ".turbo",
+  ".cache",
+  "coverage",
+  "vendor",
+  "target",
+  "__pycache__"
+]);
+
+const PRIORITY_FILES = [
+  "README.md",
+  "package.json",
+  "tsconfig.json",
+  "vite.config.ts",
+  "pyproject.toml",
+  "requirements.txt",
+  "Cargo.toml",
+  "go.mod",
+  "Dockerfile"
+];
+
+export class WorkspaceService {
+  async summarizeWorkspace(workspacePath: string): Promise<string> {
+    const files = await this.listFiles(workspacePath);
+    const selectedFiles = await this.selectFilesForContext(workspacePath, files);
+
+    const parts = [
+      `Workspace: ${workspacePath}`,
+      "",
+      "File tree:",
+      files.length === 0 ? "- (workspace is currently empty)" : "",
+      ...files.slice(0, 160).map((file) => `- ${file}`),
+      files.length > 160 ? `- ... ${files.length - 160} more files omitted` : ""
+    ].filter(Boolean);
+
+    for (const file of selectedFiles) {
+      const content = await this.readWorkspaceFileIfExists(workspacePath, file);
+      parts.push(
+        "",
+        `File: ${file}`,
+        content === null ? "[Unable to read text content]" : ["```", content.slice(0, 6000), "```"].join("\n")
+      );
+    }
+
+    return parts.join("\n");
+  }
+
+  async readWorkspaceFileIfExists(workspacePath: string, relativePath: string): Promise<string | null> {
+    const filePath = this.resolveWorkspacePath(workspacePath, relativePath);
+
+    try {
+      return await readFile(filePath, "utf8");
+    } catch {
+      return null;
+    }
+  }
+
+  async writeWorkspaceFile(workspacePath: string, relativePath: string, content: string): Promise<string> {
+    const filePath = this.resolveWorkspacePath(workspacePath, relativePath);
+    await mkdir(path.dirname(filePath), { recursive: true });
+    const tempPath = `${filePath}.mcodex-${Date.now()}.tmp`;
+    await writeFile(tempPath, content, "utf8");
+    await rename(tempPath, filePath);
+    return filePath;
+  }
+
+  async buildWritePreview(
+    workspacePath: string,
+    files: Array<{ path: string; reason: string; content: string }>
+  ): Promise<string> {
+    const sections: string[] = [];
+
+    for (const file of files) {
+      const existing = await this.readWorkspaceFileIfExists(workspacePath, file.path);
+      sections.push(
+        renderFileDiff({
+          path: file.path,
+          reason: file.reason,
+          before: existing,
+          after: file.content
+        })
+      );
+    }
+
+    return sections.join("\n\n");
+  }
+
+  resolveWorkspacePath(workspacePath: string, relativePath: string): string {
+    const normalized = relativePath.replaceAll("/", path.sep);
+    const targetPath = path.resolve(workspacePath, normalized);
+    const rootPath = path.resolve(workspacePath);
+    const relativeToRoot = path.relative(rootPath, targetPath);
+
+    if (relativeToRoot.startsWith("..") || path.isAbsolute(relativeToRoot)) {
+      throw new Error(`Path escapes workspace root: ${relativePath}`);
+    }
+
+    return targetPath;
+  }
+
+  validateRelativePath(workspacePath: string, relativePath: string): string {
+    const normalized = normalizeRelativePath(relativePath);
+    if (!normalized || normalized === "." || normalized.startsWith("../") || path.isAbsolute(normalized)) {
+      throw new Error(`Invalid workspace-relative path: ${relativePath}`);
+    }
+
+    this.resolveWorkspacePath(workspacePath, normalized);
+    return normalized;
+  }
+
+  private async listFiles(workspacePath: string): Promise<string[]> {
+    const result: string[] = [];
+
+    async function walk(currentPath: string, relativeBase: string): Promise<void> {
+      if (result.length >= 240) {
+        return;
+      }
+
+      const entries = await readdir(currentPath, { withFileTypes: true });
+
+      for (const entry of entries) {
+        if (result.length >= 240) {
+          return;
+        }
+
+        const relativePath = relativeBase ? path.join(relativeBase, entry.name) : entry.name;
+        const fullPath = path.join(currentPath, entry.name);
+
+        if (entry.isDirectory()) {
+          if (!IGNORED_DIRS.has(entry.name)) {
+            await walk(fullPath, relativePath);
+          }
+          continue;
+        }
+
+        result.push(relativePath.replaceAll(path.sep, "/"));
+      }
+    }
+
+    await walk(workspacePath, "");
+    return result.sort((left, right) => left.localeCompare(right));
+  }
+
+  private async selectFilesForContext(workspacePath: string, files: string[]): Promise<string[]> {
+    const candidates = new Set<string>();
+
+    for (const priority of PRIORITY_FILES) {
+      const match = files.find((file) => file.endsWith(priority));
+      if (match) {
+        candidates.add(match);
+      }
+    }
+
+    for (const file of files) {
+      if (candidates.size >= 8) {
+        break;
+      }
+
+      if (/\.(ts|tsx|js|jsx|py|go|rs|java|kt|rb|php|cs|swift|json|html|css|md)$/.test(file)) {
+        try {
+          const fileStat = await stat(path.join(workspacePath, file));
+          if (fileStat.size <= 24_000) {
+            candidates.add(file);
+          }
+        } catch {
+          continue;
+        }
+      }
+    }
+
+    return Array.from(candidates).slice(0, 8);
+  }
+}
+
+function renderFileDiff({
+  after,
+  before,
+  path: relativePath,
+  reason
+}: {
+  after: string;
+  before: string | null;
+  path: string;
+  reason: string;
+}): string {
+  const beforeLines = before === null ? [] : before.replace(/\r\n/g, "\n").split("\n");
+  const afterLines = after.replace(/\r\n/g, "\n").split("\n");
+  const header = [
+    `File: ${relativePath}`,
+    `Reason: ${reason || "AI-generated change"}`,
+    before === null ? "Status: new file" : "Status: update file",
+    before === null ? "--- /dev/null" : `--- a/${relativePath}`,
+    `+++ b/${relativePath}`,
+    "@@"
+  ];
+
+  if (before === null) {
+    return [...header, ...afterLines.map((line) => `+${line}`)].join("\n");
+  }
+
+  const maxLines = Math.max(beforeLines.length, afterLines.length);
+  const diffLines: string[] = [];
+
+  for (let index = 0; index < maxLines; index += 1) {
+    const beforeLine = beforeLines[index];
+    const afterLine = afterLines[index];
+
+    if (beforeLine === afterLine) {
+      if (diffLines.length < 8 || index > maxLines - 8) {
+        diffLines.push(` ${beforeLine ?? ""}`);
+      } else if (diffLines[diffLines.length - 1] !== " ...") {
+        diffLines.push(" ...");
+      }
+      continue;
+    }
+
+    if (beforeLine !== undefined) {
+      diffLines.push(`-${beforeLine}`);
+    }
+
+    if (afterLine !== undefined) {
+      diffLines.push(`+${afterLine}`);
+    }
+  }
+
+  return [...header, ...diffLines.slice(0, 500)].join("\n");
+}
+
+function normalizeRelativePath(relativePath: string): string {
+  return relativePath.replaceAll("\\", "/").replace(/^\.?\//, "").replace(/\/+/g, "/").trim();
+}
