@@ -26,6 +26,19 @@
   box-sizing: border-box;
 }
 
+*::-webkit-scrollbar {
+  width: 6px;
+}
+
+*::-webkit-scrollbar-thumb {
+  background: rgba(255, 255, 255, 0.2);
+  border-radius: 10px;
+}
+
+*::-webkit-scrollbar-track {
+  background: transparent;
+}
+
 html,
 body,
 #root {
@@ -631,6 +644,12 @@ svg {
   padding: 0.28rem 0.55rem;
 }
 
+.approval-meta-span {
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.055);
+  padding: 0.28rem 0.55rem;
+}
+
 .event-feed {
   gap: 0.75rem;
 }
@@ -1077,7 +1096,7 @@ svg {
 }
 
 .approval-meta {
-  flex-wrap: wrap;
+  flex-wrap: nowrap;
   gap: 0.45rem;
 }
 

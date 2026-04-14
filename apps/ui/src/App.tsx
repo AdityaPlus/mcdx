@@ -265,10 +265,14 @@ export default function App() {
       resolvedAt: "2026-04-13T10:35:00Z",
     }
   ];
-  const approvals = [...snapshot.approvals
+  // const approvals = [...snapshot.approvals
+  //   .filter((approval) => approval.status === "pending")
+  //   .slice()
+  //   .sort((left, right) => Date.parse(right.createdAt) - Date.parse(left.createdAt)), ...approvalRequests];
+  const approvals = snapshot.approvals
     .filter((approval) => approval.status === "pending")
     .slice()
-    .sort((left, right) => Date.parse(right.createdAt) - Date.parse(left.createdAt)), ...approvalRequests];
+    .sort((left, right) => Date.parse(right.createdAt) - Date.parse(left.createdAt));
   const artifacts = snapshot.artifacts
     .filter((artifact) => (runIdSet.size > 0 ? runIdSet.has(artifact.runId) : true))
     .filter((artifact) =>
@@ -874,21 +878,26 @@ export default function App() {
           <div className="stage-scroll" style={{ maxHeight: 200 }}>
             <div className="drawer-list">
               {approvals.map((approval) => (
-                <article key={approval.id} className="approval-card">
+                <article key={approval.id} className="approval-card"
+                  style={{ paddingLeft: 8, paddingTop: 4, paddingBottom: 4, paddingRight: 8 }}>
                   <div className="approval-card-head">
                     <strong>{approval.title}</strong>
                     <span className={`risk-pill risk-pill-${approval.risk}`}>{approval.risk}</span>
                   </div>
-                  <p>{approval.description}</p>
+                  <p style={{ margin: 0 }}>{approval.description}</p>
                   <div className="approval-meta">
                     <span>{approval.tool}</span>
                     <span>{approval.scope}</span>
                   </div>
                   <div className="drawer-actions">
-                    <button className="ghost-butto" onClick={() => handleResolveApproval(approval, false)}>
-                      Reject
+                    <button className="ghost-button" onClick={() => handleResolveApproval(approval, false)}
+                      style={{ background: 0, border: 0, padding: 2, fontSize: 14 }}>
+                      No
                     </button>
-                    <button onClick={() => handleResolveApproval(approval, true)}>Approve</button>
+                    <button className="ghost-button" onClick={() => handleResolveApproval(approval, true)}
+                      style={{ background: 0, border: 0, padding: 2, fontSize: 14 }}>
+                      Yes
+                    </button>
                   </div>
                 </article>
               ))}
