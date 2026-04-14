@@ -1,4 +1,4 @@
-import { startTransition, useDeferredValue, useEffect, useState } from "react";
+import { startTransition, useDeferredValue, useEffect, useState, useRef } from "react";
 import type { ReactNode } from "react";
 import type {
   ApprovalRequest,
@@ -286,6 +286,22 @@ export default function App() {
     .filter((event) => (runIdSet.size > 0 ? runIdSet.has(event.runId) : true))
     .slice()
     .sort((left, right) => Date.parse(left.timestamp) - Date.parse(right.timestamp));
+
+  const containerRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    const container = containerRef.current;
+    if (!container) return;
+
+    // const isNearBottom = container.scrollHeight - container.scrollTop <= container.clientHeight + 50;
+
+    // if (isNearBottom) {
+      container.scrollTo({
+        top: container.scrollHeight,
+        behavior: "smooth",
+      });
+    // }
+  }, [timelineEvents]);
 
   const selectedProvider =
     snapshot.providers.find((provider) => provider.id === selectedProviderId) || snapshot.providers[0];
@@ -761,7 +777,7 @@ export default function App() {
           ) : null} */}
         </div>
 
-        <div className="stage-scroll">
+        <div className="stage-scroll" ref={containerRef} style={{ display: "grid", alignItems: "end" }}>
           {!hasStageContent ? (
             <div className="empty-stage">
               <div className="hero-mark">
@@ -779,7 +795,7 @@ export default function App() {
               </p>
             </div>
           ) : (
-            <div className="conversation-stage">
+            <div className="conversation-stage" style={{ width: "100%" }}>
               {/* {latestRun ? (
                 <article className="run-spotlight">
                   <div className="run-spotlight-head">
@@ -842,7 +858,7 @@ export default function App() {
         </div>
 
         <div className="composer-dock">
-          {!hasStageContent ? (
+          {/* {!hasStageContent ? (
             <div className="suggestion-grid">
               {suggestionCards.map((card) => (
                 <button
@@ -856,7 +872,7 @@ export default function App() {
                 </button>
               ))}
             </div>
-          ) : null}
+          ) : null} */}
 
           {/* {selectedProject ? (
             <div className="project-action-strip">
@@ -875,7 +891,7 @@ export default function App() {
             </div>
           ) : null} */}
 
-          <div className="stage-scroll" style={{ maxHeight: 200 }}>
+          <div className="stage-scroll" style={{ maxHeight: 200, padding: 6 }}>
             <div className="drawer-list">
               {approvals.map((approval) => (
                 <article key={approval.id} className="approval-card"
