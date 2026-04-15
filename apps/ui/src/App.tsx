@@ -296,10 +296,10 @@ export default function App() {
     // const isNearBottom = container.scrollHeight - container.scrollTop <= container.clientHeight + 50;
 
     // if (isNearBottom) {
-      container.scrollTo({
-        top: container.scrollHeight,
-        behavior: "smooth",
-      });
+    container.scrollTo({
+      top: container.scrollHeight,
+      behavior: "smooth",
+    });
     // }
   }, [timelineEvents]);
 
@@ -616,7 +616,7 @@ export default function App() {
     <div className="app-shell">
       <aside className="sidebar">
         <div className="brand-bar">
-          <button className="brand-mark" onClick={handleNewThreadShortcut} aria-label="Start a new task">
+          <button className="brand-mark" /*onClick={handleNewThreadShortcut} aria-label="Start a new task"*/>
             <CodexMarkIcon />
           </button>
           <div className="brand-copy">
@@ -649,7 +649,7 @@ export default function App() {
         <section className="sidebar-section">
           <div className="section-head">
             <span>Project ({snapshot.projects.length})</span>
-            <button className="mini-icon-button" onClick={() => setActivePanel("workspace")} aria-label="New task">
+            <button className="mini-icon-button" onClick={() => setActivePanel("workspace")} aria-label="New Project">
               <PlusIcon />
             </button>
           </div>
