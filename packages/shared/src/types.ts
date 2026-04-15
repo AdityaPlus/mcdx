@@ -125,8 +125,8 @@ export interface RunEvent {
   id: string;
   runId: string;
   timestamp: string;
-  source: "system" | AgentRole;
-  kind: "status" | "log" | "decision" | "approval";
+  source: "user" | "system" | AgentRole;
+  kind: "goal" | "status" | "log" | "decision" | "approval";
   message: string;
 }
 

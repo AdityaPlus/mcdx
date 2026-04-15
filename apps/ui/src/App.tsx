@@ -398,6 +398,17 @@ export default function App() {
       const project = await ensureProjectForRun();
       const thread = await ensureThreadForRun(project.id);
 
+      const goalEvent: RunEvent = {
+        id: crypto.randomUUID(),
+        runId: runs.length > 0 ? runs[0].id : "unknown" , // or pass dynamically
+        timestamp: new Date().toISOString(),
+        source: "user",
+        kind: "goal",
+        message: goal, // <-- your string goes here
+      }
+
+      setEvents((current) => [goalEvent, ...current].slice(0, 120));
+
       await desktopApi.createRun({
         threadId: thread.id,
         goal,
@@ -826,7 +837,7 @@ export default function App() {
 
               <div className="event-feed">
                 {timelineEvents.map((event) => (
-                  <article key={event.id} className={`event-car even-card-${event.source}`}>
+                  <article key={event.id} className={`event-card event-card-${event.source}`}>
                     {/* <header>
                       <div className="event-card-source">
                         <span className="event-dot" />

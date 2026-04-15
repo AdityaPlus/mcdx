@@ -594,7 +594,7 @@ svg {
 }
 
 .run-spotlight,
-.event-card,
+/* .event-card, */
 .run-summary-card,
 .suggestion-card,
 .composer-card,
@@ -651,22 +651,34 @@ svg {
 }
 
 .event-feed {
-  gap: 0.55rem;
+  gap: 0.15rem;
 }
 
 .event-card {
   border-radius: 1.12rem;
-  padding: 0.9rem;
+  padding: 0.2rem;
+  border: 0;
+  background: 0;
 }
 
-.event-card-system {
+/* .event-card-system {
   border-color: rgba(156, 200, 255, 0.15);
-}
+} */
 
-.event-card-source {
+/* .event-card-source {
   display: flex;
   align-items: center;
   gap: 0.45rem;
+} */
+
+.event-card-user {
+  background: #161719;
+  padding: 0.8rem;
+  justify-self: end;
+  width: fit-content;
+  max-width: 50%;
+  margin-top: 0.5rem;
+  margin-bottom: 0.5rem;
 }
 
 .event-dot {
