@@ -118,6 +118,7 @@ svg {
   flex-direction: column;
   gap: 1rem;
   min-width: 0;
+  max-height: 100vh;
   padding: 1rem 0.85rem;
   background: rgba(17, 18, 20, 0.96);
   border-right: 1px solid var(--line);

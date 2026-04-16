@@ -400,7 +400,7 @@ export default function App() {
 
       const goalEvent: RunEvent = {
         id: crypto.randomUUID(),
-        runId: runs.length > 0 ? runs[0].id : "unknown" , // or pass dynamically
+        runId: runs.length > 0 ? runs[0].id : "unknown", // or pass dynamically
         timestamp: new Date().toISOString(),
         source: "user",
         kind: "goal",
@@ -457,7 +457,8 @@ export default function App() {
       return existingThread;
     }
 
-    const inferredTitle = threadTitle.trim() || inferThreadTitleFromGoal(goal);
+    // const inferredTitle = threadTitle.trim() || inferThreadTitleFromGoal(goal);
+    const inferredTitle = inferThreadTitleFromGoal(goal);
     const thread = await desktopApi.createThread({
       projectId,
       title: inferredTitle
@@ -674,7 +675,6 @@ export default function App() {
           </label>
 
           <div className="thread-groups">
-
             {projectGroups.map(({ project, threads }) => (
               <div key={project.id} className="thread-group">
                 <span
