@@ -148,6 +148,7 @@ export class CodexCore extends EventEmitter {
       projects: [...this.state.projects],
       threads: [...this.state.threads],
       runs: [...this.state.runs],
+      events: [...this.state.events],
       approvals: [...this.state.approvals],
       artifacts: [...this.state.artifacts],
       providers: [...this.state.providers],

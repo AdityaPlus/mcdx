@@ -1,4 +1,4 @@
-import { startTransition, useDeferredValue, useEffect, useState, useRef } from "react";
+import { startTransition, useDeferredValue, useEffect, useState, useRef, useMemo } from "react";
 import type { ReactNode } from "react";
 import type {
   ApprovalRequest,
@@ -21,6 +21,7 @@ const emptySnapshot: Snapshot = {
   projects: [],
   threads: [],
   runs: [],
+  events: [],
   approvals: [],
   artifacts: [],
   providers: [],
@@ -112,8 +113,10 @@ export default function App() {
       .then((nextSnapshot) => {
         startTransition(() => {
           setSnapshot(nextSnapshot);
-          setSelectedProjectId((current) => current || nextSnapshot.projects[0]?.id || "");
-          setSelectedThreadId((current) => current || nextSnapshot.threads[0]?.id || "");
+          const projectId = nextSnapshot.projects[0]?.id || "";
+          setSelectedProjectId((current) => current || projectId);
+          const threadId = nextSnapshot.threads.find((thread) => thread.projectId === projectId)?.id || "";
+          setSelectedThreadId((current) => current || threadId);
           setSelectedProviderId(
             (current) =>
               current ||
@@ -143,8 +146,10 @@ export default function App() {
     const unsubscribeSnapshot = desktopApi.onSnapshot((nextSnapshot) => {
       startTransition(() => {
         setSnapshot(nextSnapshot);
-        setSelectedProjectId((current) => current || nextSnapshot.projects[0]?.id || "");
-        setSelectedThreadId((current) => current || nextSnapshot.threads[0]?.id || "");
+        const projectId = nextSnapshot.projects[0]?.id || "";
+        setSelectedProjectId((current) => current || projectId);
+        const threadId = nextSnapshot.threads.find((thread) => thread.projectId === projectId)?.id || "";
+        setSelectedThreadId((current) => current || threadId);
         setSelectedProviderId(
           (current) =>
             current ||
@@ -170,7 +175,8 @@ export default function App() {
 
     const unsubscribeEvent = desktopApi.onEvent((event) => {
       startTransition(() => {
-        setEvents((current) => [event, ...current].slice(0, 120));
+        // setEvents((current) => [event, ...current].slice(0, 120));
+        setEvents((current) => [...current, event].slice(-120));
       });
     });
 
@@ -282,10 +288,17 @@ export default function App() {
     )
     .slice()
     .sort((left, right) => Date.parse(right.createdAt) - Date.parse(left.createdAt));
-  const timelineEvents = events
-    .filter((event) => (runIdSet.size > 0 ? runIdSet.has(event.runId) : true))
-    .slice()
-    .sort((left, right) => Date.parse(left.timestamp) - Date.parse(right.timestamp));
+  // const timelineEvents = events
+  //   .filter((event) => (runIdSet.size > 0 ? runIdSet.has(event.runId) : true))
+  //   .slice()
+  //   .sort((left, right) => Date.parse(left.timestamp) - Date.parse(right.timestamp));
+
+  const timelineEvents = useMemo(() => {
+    return events
+      .filter((e) => runIdSet.size === 0 || runIdSet.has(e.runId))
+      .slice()
+      .sort((a, b) => new Date(a.timestamp).getTime() - new Date(b.timestamp).getTime());
+  }, [events, runIdSet]);
 
   const containerRef = useRef<HTMLDivElement | null>(null);
 
@@ -317,6 +330,28 @@ export default function App() {
     Boolean(selectedProviderId) &&
     Boolean(effectiveModel) &&
     Boolean(selectedProject || workspacePath.trim());
+
+  useEffect(() => {
+    if (!selectedProjectId || !selectedThreadId) return;
+    const runs = snapshot.runs
+      .filter((run) => run.threadId === selectedThreadId);
+    // .slice().sort((left, right) => Date.parse(right.updatedAt) - Date.parse(left.updatedAt));
+
+    console.log(selectedProjectId, selectedThreadId, snapshot.threads.length, snapshot.runs.length, snapshot.events.length);
+    const eventsToSet: RunEvent[] = runs.flatMap((run) =>
+      snapshot.events.filter((event) => event.runId === run.id)
+    );
+
+    const sortedEvents = eventsToSet
+      .slice()
+      .sort(
+        (a, b) =>
+          new Date(a.timestamp).getTime() - new Date(b.timestamp).getTime()
+      )
+      .slice(-120);
+
+    setEvents(sortedEvents);
+  }, [selectedProjectId, selectedThreadId]);
 
   async function handleBrowseWorkspace() {
     try {
@@ -407,7 +442,7 @@ export default function App() {
         message: goal, // <-- your string goes here
       }
 
-      setEvents((current) => [goalEvent, ...current].slice(0, 120));
+      setEvents((current) => [...current, goalEvent].slice(-120));
 
       await desktopApi.createRun({
         threadId: thread.id,

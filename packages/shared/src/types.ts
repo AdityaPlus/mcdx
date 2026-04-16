@@ -175,6 +175,7 @@ export interface Snapshot {
   projects: Project[];
   threads: Thread[];
   runs: Run[];
+  events: RunEvent[];
   approvals: ApprovalRequest[];
   artifacts: Artifact[];
   providers: ProviderProfile[];

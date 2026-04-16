@@ -62,6 +62,7 @@ function createMockApi(): DesktopApi {
       }
     ],
     runs: [],
+    events: [],
     approvals: [],
     artifacts: [],
     providers: [
@@ -269,6 +270,7 @@ function createUnavailableApi(): DesktopApi {
     projects: [],
     threads: [],
     runs: [],
+    events: [],
     approvals: [],
     artifacts: [],
     providers: [],
