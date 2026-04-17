@@ -175,8 +175,8 @@ export default function App() {
 
     const unsubscribeEvent = desktopApi.onEvent((event) => {
       startTransition(() => {
-        // setEvents((current) => [event, ...current].slice(0, 120));
-        setEvents((current) => [...current, event].slice(-120));
+        // console.log("Updating event: ", event);
+        setEvents((current) => [event, ...current,].slice(0, 120));
       });
     });
 
@@ -230,51 +230,6 @@ export default function App() {
     .sort((left, right) => Date.parse(right.updatedAt) - Date.parse(left.updatedAt));
 
   const runIdSet = new Set(runs.map((run) => run.id));
-  const approvalRequests: ApprovalRequest[] = [ // to be removed
-    {
-      id: "req_001",
-      runId: "run_20260413_01",
-      title: "Install dependencies",
-      description: "Run npm install to fetch all required packages",
-      tool: "shell",
-      risk: "low",
-      scope: "project-root",
-      payload: "npm install",
-      status: "pending",
-      createdAt: "2026-04-13T10:15:00Z",
-    },
-    {
-      id: "req_002",
-      runId: "run_20260413_02",
-      title: "Update config file",
-      description: "Modify environment configuration values",
-      tool: "write",
-      risk: "medium",
-      scope: "config/.env",
-      payload: "Update API_URL and DB_HOST values",
-      status: "approved",
-      createdAt: "2026-04-13T10:20:00Z",
-      resolvedAt: "2026-04-13T10:22:00Z",
-      executedAt: "2026-04-13T10:23:00Z",
-    },
-    {
-      id: "req_003",
-      runId: "run_20260413_03",
-      title: "Push changes to repository",
-      description: "Push latest commits to remote main branch",
-      tool: "git",
-      risk: "high",
-      scope: "repo:origin/main",
-      payload: "git push origin main",
-      status: "rejected",
-      createdAt: "2026-04-13T10:30:00Z",
-      resolvedAt: "2026-04-13T10:35:00Z",
-    }
-  ];
-  // const approvals = [...snapshot.approvals
-  //   .filter((approval) => approval.status === "pending")
-  //   .slice()
-  //   .sort((left, right) => Date.parse(right.createdAt) - Date.parse(left.createdAt)), ...approvalRequests];
   const approvals = snapshot.approvals
     .filter((approval) => approval.status === "pending")
     .slice()
@@ -333,13 +288,16 @@ export default function App() {
 
   useEffect(() => {
     if (!selectedProjectId || !selectedThreadId) return;
-    const runs = snapshot.runs
-      .filter((run) => run.threadId === selectedThreadId);
-    // .slice().sort((left, right) => Date.parse(right.updatedAt) - Date.parse(left.updatedAt));
+    // const runs = snapshot.runs
+    runs.filter((run) => run.threadId === selectedThreadId)
+      .slice().sort((left, right) => Date.parse(right.updatedAt) - Date.parse(left.updatedAt));
 
-    console.log(selectedProjectId, selectedThreadId, snapshot.threads.length, snapshot.runs.length, snapshot.events.length);
-    const eventsToSet: RunEvent[] = runs.flatMap((run) =>
-      snapshot.events.filter((event) => event.runId === run.id)
+    const eventsToSet: RunEvent[] = runs.flatMap((run) => {
+      const runEvents = snapshot.events.filter((event) => event.runId === run.id);
+      //   .sort((a, b) => new Date(a.timestamp).getTime() - new Date(b.timestamp).getTime());
+
+      return runEvents;//.slice(-120);
+    }
     );
 
     const sortedEvents = eventsToSet
@@ -348,8 +306,9 @@ export default function App() {
         (a, b) =>
           new Date(a.timestamp).getTime() - new Date(b.timestamp).getTime()
       )
-      .slice(-120);
+      .slice(0, 120);
 
+    console.log("Setting events: ", sortedEvents);
     setEvents(sortedEvents);
   }, [selectedProjectId, selectedThreadId]);
 
@@ -381,7 +340,7 @@ export default function App() {
       setProjectName("");
       setWorkspacePath("");
       setStatusMessage("Project created.");
-      setActivePanel("workspace");
+      setActivePanel();
     } catch (error) {
       setStatusMessage(error instanceof Error ? error.message : "Failed to create project.");
     }
@@ -433,16 +392,6 @@ export default function App() {
       const project = await ensureProjectForRun();
       const thread = await ensureThreadForRun(project.id);
 
-      const goalEvent: RunEvent = {
-        id: crypto.randomUUID(),
-        runId: runs.length > 0 ? runs[0].id : "unknown", // or pass dynamically
-        timestamp: new Date().toISOString(),
-        source: "user",
-        kind: "goal",
-        message: goal, // <-- your string goes here
-      }
-
-      setEvents((current) => [...current, goalEvent].slice(-120));
 
       await desktopApi.createRun({
         threadId: thread.id,
@@ -488,8 +437,13 @@ export default function App() {
       snapshot.threads.find((thread) => thread.projectId === projectId);
 
     if (existingThread) {
-      setSelectedThreadId(existingThread.id);
-      return existingThread;
+      existingThread.title = existingThread.title == "New Project" ? inferThreadTitleFromGoal(goal) : existingThread.title;
+      const updatedThread = await desktopApi.createThread({
+        projectId: existingThread.projectId,
+        title: existingThread.title
+      });
+      setSelectedThreadId(updatedThread.id);
+      return updatedThread;
     }
 
     // const inferredTitle = threadTitle.trim() || inferThreadTitleFromGoal(goal);
@@ -720,7 +674,7 @@ export default function App() {
                   <span style={{ marginTop: 2 }}><FolderIcon /></span>
                   <span style={{ flex: 1, alignItems: "start" }}>
                     <strong>{project.name}</strong><br />
-                    <span style={{ fontSize: 14 }}>{threads[0].title}</span>
+                    <span style={{ fontSize: 14 }}>{threads.length > 0 ? threads[0].title : "No threads"}</span>
                   </span>
                 </span>
               </div>

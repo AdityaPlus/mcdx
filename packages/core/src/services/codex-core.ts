@@ -171,7 +171,7 @@ export class CodexCore extends EventEmitter {
     };
 
     this.state.projects.unshift(project);
-    const thread = this.createPrimaryThreadForProject(project, project.name, timestamp);
+    const thread = this.createPrimaryThreadForProject(project, "New Project", timestamp);
     this.state.threads.unshift(thread);
     await this.persist();
     return project;
@@ -180,7 +180,7 @@ export class CodexCore extends EventEmitter {
   async createThread(input: CreateThreadInput): Promise<Thread> {
     const project = this.requireProject(input.projectId);
     const timestamp = nowIso();
-    const title = input.title.trim() || project.name;
+    const title = input.title.trim() || "New Project";
     const existingThread = this.getPrimaryThreadForProject(project.id);
 
     if (existingThread) {
@@ -306,7 +306,7 @@ export class CodexCore extends EventEmitter {
     thread.lastRunId = run.id;
     thread.updatedAt = timestamp;
 
-    this.pushEvent(run.id, "system", "status", `Run created in ${input.mode} mode.`);
+    this.pushEvent(run.id, "user", "goal", run.goal);
     await this.persist();
 
     void this.startRun(run.id);
