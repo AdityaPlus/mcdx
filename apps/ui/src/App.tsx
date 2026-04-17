@@ -75,7 +75,7 @@ const suggestionCards: Array<{
 
 export default function App() {
   const [snapshot, setSnapshot] = useState<Snapshot>(emptySnapshot);
-  const [events, setEvents] = useState<RunEvent[]>([]);
+  // const [events, setEvents] = useState<RunEvent[]>([]);
   const [selectedProjectId, setSelectedProjectId] = useState("");
   const [selectedThreadId, setSelectedThreadId] = useState("");
   const [projectName, setProjectName] = useState("");
@@ -173,10 +173,19 @@ export default function App() {
       });
     });
 
+    // const unsubscribeEvent = desktopApi.onEvent((event) => {
+    //   startTransition(() => {
+    //     // console.log("Updating event: ", event);
+    //     setEvents((current) => [event, ...current,].slice(0, 120));
+    //   });
+    // });
+
     const unsubscribeEvent = desktopApi.onEvent((event) => {
       startTransition(() => {
-        // console.log("Updating event: ", event);
-        setEvents((current) => [event, ...current,].slice(0, 120));
+        setSnapshot((prev) => ({
+          ...prev,
+          events: [...prev.events, event],
+        }));
       });
     });
 
@@ -229,7 +238,10 @@ export default function App() {
     .slice()
     .sort((left, right) => Date.parse(right.updatedAt) - Date.parse(left.updatedAt));
 
-  const runIdSet = new Set(runs.map((run) => run.id));
+  // const runIdSet = new Set(runs.map((run) => run.id));
+  const runIdSet = useMemo(() => {
+    return new Set(runs.map((run) => run.id));
+  }, [runs]);
   const approvals = snapshot.approvals
     .filter((approval) => approval.status === "pending")
     .slice()
@@ -248,12 +260,25 @@ export default function App() {
   //   .slice()
   //   .sort((left, right) => Date.parse(left.timestamp) - Date.parse(right.timestamp));
 
+  // const timelineEvents = useMemo(() => {
+  //   return events
+  //     .filter((e) => runIdSet.size === 0 || runIdSet.has(e.runId))
+  //     .slice()
+  //     .sort((a, b) => new Date(a.timestamp).getTime() - new Date(b.timestamp).getTime());
+  // }, [events, runIdSet]);
+
   const timelineEvents = useMemo(() => {
-    return events
-      .filter((e) => runIdSet.size === 0 || runIdSet.has(e.runId))
+    if (!selectedProjectId) return [];
+
+    return snapshot.events
+      .filter((event) => runIdSet.has(event.runId))
       .slice()
-      .sort((a, b) => new Date(a.timestamp).getTime() - new Date(b.timestamp).getTime());
-  }, [events, runIdSet]);
+      .sort(
+        (a, b) =>
+          new Date(a.timestamp).getTime() - new Date(b.timestamp).getTime()
+      )
+      .slice(-120);
+  }, [snapshot.events, runIdSet, selectedProjectId]);
 
   const containerRef = useRef<HTMLDivElement | null>(null);
 
@@ -286,31 +311,31 @@ export default function App() {
     Boolean(effectiveModel) &&
     Boolean(selectedProject || workspacePath.trim());
 
-  useEffect(() => {
-    if (!selectedProjectId || !selectedThreadId) return;
-    // const runs = snapshot.runs
-    runs.filter((run) => run.threadId === selectedThreadId)
-      .slice().sort((left, right) => Date.parse(right.updatedAt) - Date.parse(left.updatedAt));
+  // useEffect(() => {
+  //   if (!selectedProjectId || !selectedThreadId) return;
+  //   // const runs = snapshot.runs
+  //   runs.filter((run) => run.threadId === selectedThreadId)
+  //     .slice().sort((left, right) => Date.parse(right.updatedAt) - Date.parse(left.updatedAt));
 
-    const eventsToSet: RunEvent[] = runs.flatMap((run) => {
-      const runEvents = snapshot.events.filter((event) => event.runId === run.id);
-      //   .sort((a, b) => new Date(a.timestamp).getTime() - new Date(b.timestamp).getTime());
+  //   const eventsToSet: RunEvent[] = runs.flatMap((run) => {
+  //     const runEvents = snapshot.events.filter((event) => event.runId === run.id);
+  //     //   .sort((a, b) => new Date(a.timestamp).getTime() - new Date(b.timestamp).getTime());
 
-      return runEvents;//.slice(-120);
-    }
-    );
+  //     return runEvents;//.slice(-120);
+  //   }
+  //   );
 
-    const sortedEvents = eventsToSet
-      .slice()
-      .sort(
-        (a, b) =>
-          new Date(a.timestamp).getTime() - new Date(b.timestamp).getTime()
-      )
-      .slice(0, 120);
+  //   const sortedEvents = eventsToSet
+  //     .slice()
+  //     .sort(
+  //       (a, b) =>
+  //         new Date(a.timestamp).getTime() - new Date(b.timestamp).getTime()
+  //     )
+  //     .slice(0, 120);
 
-    console.log("Setting events: ", sortedEvents);
-    setEvents(sortedEvents);
-  }, [selectedProjectId, selectedThreadId]);
+  //   console.log("Setting events: ", sortedEvents);
+  //   setEvents(sortedEvents);
+  // }, [selectedProjectId, selectedThreadId]);
 
   async function handleBrowseWorkspace() {
     try {
