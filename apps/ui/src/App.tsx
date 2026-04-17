@@ -286,14 +286,11 @@ export default function App() {
     const container = containerRef.current;
     if (!container) return;
 
-    // const isNearBottom = container.scrollHeight - container.scrollTop <= container.clientHeight + 50;
-
-    // if (isNearBottom) {
     container.scrollTo({
       top: container.scrollHeight,
       behavior: "smooth",
     });
-    // }
+
   }, [timelineEvents]);
 
   const selectedProvider =
@@ -310,6 +307,12 @@ export default function App() {
     Boolean(selectedProviderId) &&
     Boolean(effectiveModel) &&
     Boolean(selectedProject || workspacePath.trim());
+
+  useEffect(() => {
+    if (selectedProviderId) {
+      handleProviderTest(selectedProviderId);
+    }
+  }, [selectedProviderId]);
 
   // useEffect(() => {
   //   if (!selectedProjectId || !selectedThreadId) return;
@@ -365,7 +368,7 @@ export default function App() {
       setProjectName("");
       setWorkspacePath("");
       setStatusMessage("Project created.");
-      setActivePanel();
+      setActivePanel(null);
     } catch (error) {
       setStatusMessage(error instanceof Error ? error.message : "Failed to create project.");
     }
