@@ -14,6 +14,7 @@ import type {
 const api = {
   getSnapshot: () => ipcRenderer.invoke("mcodex:getSnapshot") as Promise<Snapshot>,
   createProject: (input: CreateProjectInput) => ipcRenderer.invoke("mcodex:createProject", input),
+  deleteProject: (projectId: string) => ipcRenderer.invoke("mcodex:deleteProject", projectId),
   createThread: (input: CreateThreadInput) => ipcRenderer.invoke("mcodex:createThread", input),
   createRun: (input: CreateRunInput) => ipcRenderer.invoke("mcodex:createRun", input),
   retryRun: (runId: string) => ipcRenderer.invoke("mcodex:retryRun", runId),

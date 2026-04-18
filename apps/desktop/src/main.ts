@@ -258,6 +258,7 @@ function registerIpcHandlers(): void {
 
   ipcMain.handle("mcodex:getSnapshot", () => core?.getSnapshot());
   ipcMain.handle("mcodex:createProject", (_event, input: CreateProjectInput) => core?.createProject(input));
+  ipcMain.handle("mcodex:deleteProject", (_event, projectId: string) => core?.deleteProject(projectId));
   ipcMain.handle("mcodex:createThread", (_event, input: CreateThreadInput) => core?.createThread(input));
   ipcMain.handle("mcodex:createRun", (_event, input: CreateRunInput) => core?.createRun(input));
   ipcMain.handle("mcodex:retryRun", (_event, runId: string) => core?.retryRun(runId));

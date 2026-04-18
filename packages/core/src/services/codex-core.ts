@@ -177,6 +177,39 @@ export class CodexCore extends EventEmitter {
     return project;
   }
 
+  async deleteProject(projectId: string): Promise<void> {
+    const project = this.requireProject(projectId);
+    const threadIds = new Set(
+      this.state.threads.filter((thread) => thread.projectId === projectId).map((thread) => thread.id)
+    );
+    const runIds = new Set(
+      this.state.runs.filter((run) => run.projectId === projectId).map((run) => run.id)
+    );
+
+    this.state.projects = this.state.projects.filter((entry) => entry.id !== projectId);
+    this.state.threads = this.state.threads.filter((thread) => !threadIds.has(thread.id));
+    this.state.runs = this.state.runs.filter((run) => !runIds.has(run.id));
+    this.state.events = this.state.events.filter((event) => !runIds.has(event.runId));
+    this.state.approvals = this.state.approvals.filter((approval) => !runIds.has(approval.runId));
+    this.state.artifacts = this.state.artifacts.filter((artifact) => !runIds.has(artifact.runId));
+    this.state.leases = this.state.leases.filter((lease) => lease.projectId !== projectId);
+
+    if (this.state.settings.defaultProviderId && !this.state.providers.some((provider) => provider.id === this.state.settings.defaultProviderId)) {
+      this.state.settings.defaultProviderId = this.state.providers[0]?.id;
+    }
+
+    this.emit("event", {
+      id: createId("event"),
+      runId: "",
+      timestamp: nowIso(),
+      source: "system",
+      kind: "status",
+      message: `Deleted project ${project.name}.`
+    } satisfies RunEvent);
+
+    await this.persist();
+  }
+
   async createThread(input: CreateThreadInput): Promise<Thread> {
     const project = this.requireProject(input.projectId);
     const timestamp = nowIso();

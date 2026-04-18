@@ -17,6 +17,7 @@ import type {
 interface DesktopApi {
   getSnapshot(): Promise<Snapshot>;
   createProject(input: CreateProjectInput): Promise<Project>;
+  deleteProject(projectId: string): Promise<void>;
   createThread(input: CreateThreadInput): Promise<Thread>;
   createRun(input: CreateRunInput): Promise<Run>;
   retryRun(runId: string): Promise<Run>;
@@ -129,6 +130,25 @@ function createMockApi(): DesktopApi {
       snapshot = { ...snapshot, projects: [project, ...snapshot.projects] };
       publishSnapshot();
       return project;
+    },
+    async deleteProject(projectId) {
+      const threadsToDelete = new Set(
+        snapshot.threads.filter((thread) => thread.projectId === projectId).map((thread) => thread.id)
+      );
+      const runsToDelete = new Set(
+        snapshot.runs.filter((run) => run.projectId === projectId).map((run) => run.id)
+      );
+      snapshot = {
+        ...snapshot,
+        projects: snapshot.projects.filter((project) => project.id !== projectId),
+        threads: snapshot.threads.filter((thread) => !threadsToDelete.has(thread.id)),
+        runs: snapshot.runs.filter((run) => !runsToDelete.has(run.id)),
+        events: snapshot.events.filter((event) => !runsToDelete.has(event.runId)),
+        approvals: snapshot.approvals.filter((approval) => !runsToDelete.has(approval.runId)),
+        artifacts: snapshot.artifacts.filter((artifact) => !runsToDelete.has(artifact.runId)),
+        leases: snapshot.leases.filter((lease) => lease.projectId !== projectId)
+      };
+      publishSnapshot();
     },
     async createThread(input) {
       const thread: Thread = {
@@ -287,6 +307,9 @@ function createUnavailableApi(): DesktopApi {
       return emptySnapshot;
     },
     async createProject() {
+      throw new Error("Desktop bridge unavailable. The preload script did not attach.");
+    },
+    async deleteProject() {
       throw new Error("Desktop bridge unavailable. The preload script did not attach.");
     },
     async createThread() {

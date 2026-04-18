@@ -1,5 +1,5 @@
 import { startTransition, useDeferredValue, useEffect, useState, useRef, useMemo } from "react";
-import type { ReactNode } from "react";
+import type { ReactNode, UIEvent } from "react";
 import type {
   ApprovalRequest,
   Artifact,
@@ -104,8 +104,14 @@ export default function App() {
   const [activePanel, setActivePanel] = useState<PanelKey>(null);
   const [threadSearch, setThreadSearch] = useState("");
   const [artifactSearch, setArtifactSearch] = useState("");
+  const [eventRenderCount, setEventRenderCount] = useState(60);
+  const [hasUnreadEvents, setHasUnreadEvents] = useState(false);
+  const [isEventFeedNearBottom, setIsEventFeedNearBottom] = useState(true);
   const deferredThreadSearch = useDeferredValue(threadSearch).trim().toLowerCase();
   const deferredArtifactSearch = useDeferredValue(artifactSearch).trim().toLowerCase();
+  const containerRef = useRef<HTMLDivElement | null>(null);
+  const preserveScrollOffsetRef = useRef<number | null>(null);
+  const previousTimelineLengthRef = useRef(0);
 
   useEffect(() => {
     void desktopApi
@@ -276,22 +282,59 @@ export default function App() {
       .sort(
         (a, b) =>
           new Date(a.timestamp).getTime() - new Date(b.timestamp).getTime()
-      )
-      .slice(-120);
+      );
   }, [snapshot.events, runIdSet, selectedProjectId]);
+  const visibleTimelineEvents = useMemo(
+    () => timelineEvents.slice(-eventRenderCount),
+    [eventRenderCount, timelineEvents]
+  );
 
-  const containerRef = useRef<HTMLDivElement | null>(null);
+  useEffect(() => {
+    setEventRenderCount(60);
+    setHasUnreadEvents(false);
+    setIsEventFeedNearBottom(true);
+    previousTimelineLengthRef.current = 0;
+  }, [selectedProjectId, selectedThreadId]);
 
   useEffect(() => {
     const container = containerRef.current;
-    if (!container) return;
+    if (!container || preserveScrollOffsetRef.current === null) {
+      return;
+    }
 
-    container.scrollTo({
-      top: container.scrollHeight,
-      behavior: "smooth",
-    });
+    const preservedOffset = preserveScrollOffsetRef.current;
+    preserveScrollOffsetRef.current = null;
+    container.scrollTop = Math.max(0, container.scrollHeight - preservedOffset);
+  }, [visibleTimelineEvents.length]);
 
-  }, [timelineEvents]);
+  useEffect(() => {
+    const container = containerRef.current;
+    if (!container) {
+      previousTimelineLengthRef.current = timelineEvents.length;
+      return;
+    }
+
+    const hasNewMessages = timelineEvents.length > previousTimelineLengthRef.current;
+    if (!hasNewMessages) {
+      previousTimelineLengthRef.current = timelineEvents.length;
+      return;
+    }
+
+    if (isEventFeedNearBottom) {
+      requestAnimationFrame(() => {
+        const node = containerRef.current;
+        if (!node) {
+          return;
+        }
+        node.scrollTop = node.scrollHeight;
+      });
+      setHasUnreadEvents(false);
+    } else {
+      setHasUnreadEvents(true);
+    }
+
+    previousTimelineLengthRef.current = timelineEvents.length;
+  }, [isEventFeedNearBottom, timelineEvents.length]);
 
   const selectedProvider =
     snapshot.providers.find((provider) => provider.id === selectedProviderId) || snapshot.providers[0];
@@ -603,6 +646,28 @@ export default function App() {
     }
   }
 
+  async function handleDeleteProject(project: Project) {
+    const confirmed = window.confirm(
+      `Delete project "${project.name}" from mCodex? This removes its thread, runs, events, approvals, and artifacts from app state, but does not delete files in the workspace folder.`
+    );
+
+    if (!confirmed) {
+      return;
+    }
+
+    try {
+      await desktopApi.deleteProject(project.id);
+      if (selectedProjectId === project.id) {
+        setSelectedProjectId("");
+        setSelectedThreadId("");
+        setHasUnreadEvents(false);
+      }
+      setStatusMessage(`Deleted project ${project.name}.`);
+    } catch (error) {
+      setStatusMessage(error instanceof Error ? error.message : "Failed to delete project.");
+    }
+  }
+
   function handleUseProvider(provider: ProviderProfile, model?: string) {
     setSelectedProviderId(provider.id);
     setSelectedModel(model || provider.defaultModel || "");
@@ -639,6 +704,42 @@ export default function App() {
   function applySuggestion(goalText: string, nextMode: RunMode) {
     setGoal(goalText);
     setRunMode(nextMode);
+  }
+
+  function handleStageScroll(event: UIEvent<HTMLDivElement>) {
+    const container = event.currentTarget;
+    const distanceFromBottom =
+      container.scrollHeight - container.scrollTop - container.clientHeight;
+    const nearBottom = distanceFromBottom < 96;
+
+    if (nearBottom !== isEventFeedNearBottom) {
+      setIsEventFeedNearBottom(nearBottom);
+    }
+
+    if (nearBottom && hasUnreadEvents) {
+      setHasUnreadEvents(false);
+    }
+
+    const canLoadMore = visibleTimelineEvents.length < timelineEvents.length;
+    if (container.scrollTop < 120 && canLoadMore && preserveScrollOffsetRef.current === null) {
+      preserveScrollOffsetRef.current = container.scrollHeight - container.scrollTop;
+      setEventRenderCount((current) => Math.min(current + 60, timelineEvents.length));
+    }
+  }
+
+  function jumpToLatestEvents() {
+    const container = containerRef.current;
+    if (!container) {
+      return;
+    }
+
+    setEventRenderCount((current) => Math.max(current, 60));
+    container.scrollTo({
+      top: container.scrollHeight,
+      behavior: "smooth"
+    });
+    setHasUnreadEvents(false);
+    setIsEventFeedNearBottom(true);
   }
 
   return (
@@ -694,17 +795,29 @@ export default function App() {
           <div className="thread-groups">
             {projectGroups.map(({ project, threads }) => (
               <div key={project.id} className="thread-group">
-                <span
-                  className={`project-pill ${project.id === selectedProject?.id ? "project-pill-active" : ""}`}
-                  style={{ paddingTop: 3, paddingBottom: 3, alignItems: "start" }}
-                  onClick={() => handleProjectSelect(project)}
-                >
-                  <span style={{ marginTop: 2 }}><FolderIcon /></span>
-                  <span style={{ flex: 1, alignItems: "start" }}>
-                    <strong>{project.name}</strong><br />
-                    <span style={{ fontSize: 14 }}>{threads.length > 0 ? threads[0].title : "No threads"}</span>
-                  </span>
-                </span>
+                <div className="project-row">
+                  <button
+                    className={`project-pill ${project.id === selectedProject?.id ? "project-pill-active" : ""}`}
+                    onClick={() => handleProjectSelect(project)}
+                  >
+                    <span style={{ marginTop: 2 }}><FolderIcon /></span>
+                    <span className="project-pill-content">
+                      <strong>{project.name}</strong>
+                      <span>{threads.length > 0 ? threads[0].title : "No threads"}</span>
+                    </span>
+                  </button>
+                  <button
+                    className="project-delete-button"
+                    onClick={(event) => {
+                      event.stopPropagation();
+                      void handleDeleteProject(project);
+                    }}
+                    aria-label={`Delete ${project.name}`}
+                    title={`Delete ${project.name}`}
+                  >
+                    <TrashIcon />
+                  </button>
+                </div>
               </div>
             ))}
           </div>
@@ -805,7 +918,12 @@ export default function App() {
           ) : null} */}
         </div>
 
-        <div className="stage-scroll" ref={containerRef} style={{ display: "grid", alignItems: "end" }}>
+        <div
+          className="stage-scroll"
+          ref={containerRef}
+          onScroll={handleStageScroll}
+          style={{ display: "grid", alignItems: "end" }}
+        >
           {!hasStageContent ? (
             <div className="empty-stage">
               <div className="hero-mark">
@@ -853,7 +971,12 @@ export default function App() {
               ) : null} */}
 
               <div className="event-feed">
-                {timelineEvents.map((event) => (
+                {visibleTimelineEvents.length < timelineEvents.length ? (
+                  <div className="event-load-indicator">
+                    Scroll up to load older messages
+                  </div>
+                ) : null}
+                {visibleTimelineEvents.map((event) => (
                   <article key={event.id} className={`event-card event-card-${event.source}`}>
                     {/* <header>
                       <div className="event-card-source">
@@ -884,6 +1007,17 @@ export default function App() {
             </div>
           )}
         </div>
+
+        {hasUnreadEvents ? (
+          <div className="new-messages-wrap">
+            {/* <button className="new-messages-button" onClick={jumpToLatestEvents}>
+            <DownArrowIcon />
+          </button> */}
+            <button className="mini-icon-button" onClick={jumpToLatestEvents} aria-label="New Messages">
+              <DownArrowIcon />
+            </button>
+          </div>
+        ) : null}
 
         <div className="composer-dock">
           {/* {!hasStageContent ? (
@@ -1794,6 +1928,21 @@ function SendIcon() {
   );
 }
 
+function DownArrowIcon() {
+  return (
+    <IconBase>
+      <path
+        d="M12 6v12m0 0-5-5m5 5 5-5"
+        fill="none"
+        stroke="currentColor"
+        strokeWidth="1.8"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+      />
+    </IconBase>
+  );
+}
+
 function CloseIcon() {
   return (
     <IconBase>
@@ -1841,6 +1990,21 @@ function SearchIcon() {
         stroke="currentColor"
         strokeWidth="1.7"
         strokeLinecap="round"
+      />
+    </IconBase>
+  );
+}
+
+function TrashIcon() {
+  return (
+    <IconBase>
+      <path
+        d="M8 7.5V6.4c0-.77.63-1.4 1.4-1.4h5.2c.77 0 1.4.63 1.4 1.4v1.1M5.5 7.5h13M8.25 7.5l.7 10.15c.06.84.75 1.48 1.6 1.48h2.9c.85 0 1.54-.64 1.6-1.48l.7-10.15M10 10.4v5.2M14 10.4v5.2"
+        fill="none"
+        stroke="currentColor"
+        strokeWidth="1.65"
+        strokeLinecap="round"
+        strokeLinejoin="round"
       />
     </IconBase>
   );

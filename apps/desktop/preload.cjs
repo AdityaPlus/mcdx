@@ -3,6 +3,7 @@ const { contextBridge, ipcRenderer } = require("electron");
 const api = {
   getSnapshot: () => ipcRenderer.invoke("mcodex:getSnapshot"),
   createProject: (input) => ipcRenderer.invoke("mcodex:createProject", input),
+  deleteProject: (projectId) => ipcRenderer.invoke("mcodex:deleteProject", projectId),
   createThread: (input) => ipcRenderer.invoke("mcodex:createThread", input),
   createRun: (input) => ipcRenderer.invoke("mcodex:createRun", input),
   retryRun: (runId) => ipcRenderer.invoke("mcodex:retryRun", runId),
