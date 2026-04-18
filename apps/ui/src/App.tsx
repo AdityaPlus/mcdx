@@ -805,8 +805,19 @@ export default function App() {
                       <strong>{project.name}</strong>
                       <span>{threads.length > 0 ? threads[0].title : "No threads"}</span>
                     </span>
+                    <button
+                      className="project-delete-button"
+                      onClick={(event) => {
+                        event.stopPropagation();
+                        void handleDeleteProject(project);
+                      }}
+                      aria-label={`Delete ${project.name}`}
+                      title={`Delete ${project.name}`}
+                    >
+                      <TrashIcon />
+                    </button>
                   </button>
-                  <button
+                  {/* <button
                     className="project-delete-button"
                     onClick={(event) => {
                       event.stopPropagation();
@@ -816,7 +827,7 @@ export default function App() {
                     title={`Delete ${project.name}`}
                   >
                     <TrashIcon />
-                  </button>
+                  </button> */}
                 </div>
               </div>
             ))}
@@ -1008,7 +1019,8 @@ export default function App() {
           )}
         </div>
 
-        {hasUnreadEvents ? (
+        {/* {hasUnreadEvents ? ( */}
+        {timelineEvents.length > 0 && !isEventFeedNearBottom ? (
           <div className="new-messages-wrap">
             {/* <button className="new-messages-button" onClick={jumpToLatestEvents}>
             <DownArrowIcon />
