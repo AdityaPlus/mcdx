@@ -30,7 +30,12 @@ const emptySnapshot: Snapshot = {
   settings: {
     dataDir: "",
     cachedWebAccess: "manual"
-  }
+  },
+  projectContexts: [],
+  fileInsights: [],
+  contextUpdates: [],
+  executionTraces: [],
+  threadMemories: []
 };
 
 const providerKinds: Array<{ value: ProviderProfile["kind"]; label: string }> = [

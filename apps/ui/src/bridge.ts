@@ -95,7 +95,12 @@ function createMockApi(): DesktopApi {
       defaultProviderId: "provider_openai",
       defaultModel: "gpt-5.1-codex",
       cachedWebAccess: "manual"
-    }
+    },
+    projectContexts: [],
+    fileInsights: [],
+    contextUpdates: [],
+    executionTraces: [],
+    threadMemories: []
   };
 
   const snapshotListeners = new Set<(value: Snapshot) => void>();
@@ -299,7 +304,12 @@ function createUnavailableApi(): DesktopApi {
     settings: {
       dataDir: "",
       cachedWebAccess: "manual"
-    }
+    },
+    projectContexts: [],
+    fileInsights: [],
+    contextUpdates: [],
+    executionTraces: [],
+    threadMemories: []
   };
 
   return {
