@@ -147,6 +147,96 @@ export interface Run {
   updatedAt: string;
 }
 
+export interface FileInsight {
+  id: string;
+  projectId: string;
+  path: string;
+  purpose: string;
+  role: "entry" | "core" | "config" | "test" | "docs" | "asset" | "support";
+  language: string;
+  imports: string[];
+  exports: string[];
+  relatedFiles: string[];
+  isEntryPoint: boolean;
+  isCoreModule: boolean;
+  size: number;
+  mtimeMs: number;
+  contentHash: string;
+  updatedAt: string;
+}
+
+export interface ProjectContext {
+  id: string;
+  projectId: string;
+  summary: string;
+  purpose: string;
+  techStack: string[];
+  keyFiles: string[];
+  entryPoints: string[];
+  coreModules: string[];
+  criticNotes: string[];
+  fileFingerprint: string;
+  version: number;
+  updatedAt: string;
+}
+
+export interface ContextUpdateRecord {
+  id: string;
+  projectId: string;
+  reason: string;
+  changedFiles: string[];
+  removedFiles: string[];
+  reusedFiles: string[];
+  createdAt: string;
+}
+
+export interface CommandAnalysis {
+  summary: string;
+  failureType:
+    | "none"
+    | "dependency"
+    | "missing-script"
+    | "compile"
+    | "test"
+    | "runtime"
+    | "timeout"
+    | "permission"
+    | "command-not-found"
+    | "network"
+    | "unknown";
+  actionableInsights: string[];
+}
+
+export interface ExecutionTraceCommand {
+  command: string;
+  success: boolean;
+  exitCode: number | null;
+  durationMs: number;
+  analysis: CommandAnalysis;
+  createdAt: string;
+}
+
+export interface ExecutionTrace {
+  id: string;
+  runId: string;
+  projectId: string;
+  task: string;
+  changedFiles: string[];
+  commands: ExecutionTraceCommand[];
+  artifacts: string[];
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface ThreadMemory {
+  id: string;
+  threadId: string;
+  projectId: string;
+  recentGoals: string[];
+  intentHistory: string[];
+  updatedAt: string;
+}
+
 export interface AppSettings {
   dataDir: string;
   pythonPath?: string;
@@ -168,6 +258,11 @@ export interface AppState {
   providers: ProviderProfile[];
   leases: WorkspaceLease[];
   agentProfiles: AgentProfile[];
+  projectContexts: ProjectContext[];
+  fileInsights: FileInsight[];
+  contextUpdates: ContextUpdateRecord[];
+  executionTraces: ExecutionTrace[];
+  threadMemories: ThreadMemory[];
   settings: AppSettings;
 }
 
@@ -181,6 +276,11 @@ export interface Snapshot {
   providers: ProviderProfile[];
   leases: WorkspaceLease[];
   agentProfiles: AgentProfile[];
+  projectContexts: ProjectContext[];
+  fileInsights: FileInsight[];
+  contextUpdates: ContextUpdateRecord[];
+  executionTraces: ExecutionTrace[];
+  threadMemories: ThreadMemory[];
   settings: AppSettings;
 }
 

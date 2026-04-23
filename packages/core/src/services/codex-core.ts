@@ -1,11 +1,17 @@
+import { createHash } from "node:crypto";
 import { EventEmitter } from "node:events";
 import path from "node:path";
 import type {
   Artifact,
   ApprovalRequest,
+  CommandAnalysis,
+  ContextUpdateRecord,
   CreateProjectInput,
   CreateRunInput,
   CreateThreadInput,
+  ExecutionTrace,
+  FileInsight,
+  ProjectContext,
   Project,
   ProviderProfile,
   ProviderTestResult,
@@ -15,7 +21,8 @@ import type {
   SaveProviderInput,
   SaveSettingsInput,
   Snapshot,
-  Thread
+  Thread,
+  ThreadMemory
 } from "@mcodex/shared";
 import {
   ARCHITECT_PROMPT,
@@ -24,6 +31,7 @@ import {
   PLANNER_PROMPT,
   PM_PROMPT,
   REVIEW_PROMPT,
+  SELF_HEAL_PROMPT,
   WORKSPACE_REVIEW_PROMPT
 } from "../prompts.js";
 import { createDefaultState } from "../store/default-state.js";
@@ -34,7 +42,7 @@ import { detectPythonPath } from "./python-path.js";
 import { createId } from "../utils/id.js";
 import { nowIso } from "../utils/time.js";
 import { WorkspaceService } from "./workspace-service.js";
-import { CommandRunner } from "./command-runner.js";
+import { CommandRunner, type CommandResult } from "./command-runner.js";
 
 interface SpecPayload {
   summary: string;
@@ -97,6 +105,19 @@ interface WorkspaceReviewPayload {
   nextSteps: string[];
 }
 
+interface ProjectContextBundle {
+  context: ProjectContext;
+  fileInsights: FileInsight[];
+  update: ContextUpdateRecord;
+}
+
+interface QualityCommandResult {
+  command: string;
+  reason: string;
+  result: CommandResult;
+  analysis: CommandAnalysis;
+}
+
 type QueuedAction =
   | {
       kind: "write-batch";
@@ -154,6 +175,11 @@ export class CodexCore extends EventEmitter {
       providers: [...this.state.providers],
       leases: [...this.state.leases],
       agentProfiles: [...this.state.agentProfiles],
+      projectContexts: [...this.state.projectContexts],
+      fileInsights: [...this.state.fileInsights],
+      contextUpdates: [...this.state.contextUpdates],
+      executionTraces: [...this.state.executionTraces],
+      threadMemories: [...this.state.threadMemories],
       settings: { ...this.state.settings }
     };
   }
@@ -193,6 +219,11 @@ export class CodexCore extends EventEmitter {
     this.state.approvals = this.state.approvals.filter((approval) => !runIds.has(approval.runId));
     this.state.artifacts = this.state.artifacts.filter((artifact) => !runIds.has(artifact.runId));
     this.state.leases = this.state.leases.filter((lease) => lease.projectId !== projectId);
+    this.state.projectContexts = this.state.projectContexts.filter((context) => context.projectId !== projectId);
+    this.state.fileInsights = this.state.fileInsights.filter((insight) => insight.projectId !== projectId);
+    this.state.contextUpdates = this.state.contextUpdates.filter((update) => update.projectId !== projectId);
+    this.state.executionTraces = this.state.executionTraces.filter((trace) => trace.projectId !== projectId);
+    this.state.threadMemories = this.state.threadMemories.filter((memory) => memory.projectId !== projectId);
 
     if (this.state.settings.defaultProviderId && !this.state.providers.some((provider) => provider.id === this.state.settings.defaultProviderId)) {
       this.state.settings.defaultProviderId = this.state.providers[0]?.id;
@@ -338,6 +369,8 @@ export class CodexCore extends EventEmitter {
     this.state.runs.unshift(run);
     thread.lastRunId = run.id;
     thread.updatedAt = timestamp;
+    this.ensureExecutionTrace(run);
+    this.updateThreadMemory(run);
 
     this.pushEvent(run.id, "user", "goal", run.goal);
     await this.persist();
@@ -439,6 +472,31 @@ export class CodexCore extends EventEmitter {
       dirty = true;
     }
 
+    if (!Array.isArray(this.state.projectContexts)) {
+      this.state.projectContexts = [...baseState.projectContexts];
+      dirty = true;
+    }
+
+    if (!Array.isArray(this.state.fileInsights)) {
+      this.state.fileInsights = [...baseState.fileInsights];
+      dirty = true;
+    }
+
+    if (!Array.isArray(this.state.contextUpdates)) {
+      this.state.contextUpdates = [...baseState.contextUpdates];
+      dirty = true;
+    }
+
+    if (!Array.isArray(this.state.executionTraces)) {
+      this.state.executionTraces = [...baseState.executionTraces];
+      dirty = true;
+    }
+
+    if (!Array.isArray(this.state.threadMemories)) {
+      this.state.threadMemories = [...baseState.threadMemories];
+      dirty = true;
+    }
+
     if (!this.state.settings || typeof this.state.settings !== "object") {
       this.state.settings = { ...baseState.settings };
       dirty = true;
@@ -523,6 +581,10 @@ export class CodexCore extends EventEmitter {
       dirty = true;
     }
 
+    if (this.pruneOrphanIntelligenceState()) {
+      dirty = true;
+    }
+
     for (const run of this.state.runs) {
       if (run.status === "queued" || run.status === "running") {
         run.status = "error";
@@ -557,7 +619,19 @@ export class CodexCore extends EventEmitter {
         throw new Error("Select a provider and model before starting a run.");
       }
 
-      const spec = await this.providers.generateJson<SpecPayload>(provider, model, PM_PROMPT, run.goal);
+      const contextBundle = await this.refreshProjectContext(run.projectId, "run-start");
+      this.attachContextArtifacts(run.id, contextBundle);
+      const contextInjection = this.buildContextInjection(run, contextBundle);
+
+      const spec = await this.providers.generateJson<SpecPayload>(
+        provider,
+        model,
+        PM_PROMPT,
+        JSON.stringify({
+          goal: run.goal,
+          context: contextInjection
+        })
+      );
       this.attachArtifact(run.id, "plan", "Spec", JSON.stringify(spec, null, 2));
 
       run.stage = "architecture";
@@ -569,7 +643,10 @@ export class CodexCore extends EventEmitter {
         provider,
         model,
         ARCHITECT_PROMPT,
-        JSON.stringify(spec)
+        JSON.stringify({
+          spec,
+          context: contextInjection
+        })
       );
       this.attachArtifact(run.id, "plan", "Architecture", JSON.stringify(architecture, null, 2));
 
@@ -582,7 +659,10 @@ export class CodexCore extends EventEmitter {
         provider,
         model,
         PLANNER_PROMPT,
-        JSON.stringify(architecture)
+        JSON.stringify({
+          architecture,
+          context: contextInjection
+        })
       );
       this.attachArtifact(run.id, "plan", "Task Plan", JSON.stringify(planning, null, 2));
 
@@ -595,9 +675,10 @@ export class CodexCore extends EventEmitter {
         provider,
         model,
         REVIEW_PROMPT,
-        JSON.stringify({ spec, architecture, planning })
+        JSON.stringify({ spec, architecture, planning, context: contextInjection })
       );
       this.attachArtifact(run.id, "note", "Execution Checkpoints", JSON.stringify(review, null, 2));
+      this.integrateCriticFeedback(run, review);
 
       if (run.mode === "ask") {
         run.stage = "done";
@@ -687,6 +768,9 @@ export class CodexCore extends EventEmitter {
 
     const workspaceContext = await this.workspace.summarizeWorkspace(workspacePath);
     this.attachArtifact(run.id, "note", "Workspace Context", workspaceContext);
+    const contextBundle = await this.refreshProjectContext(run.projectId, "execution-plan", workspacePath);
+    this.attachContextArtifacts(run.id, contextBundle);
+    const contextInjection = this.buildContextInjection(run, contextBundle);
 
     if (run.mode === "review") {
       const reviewPayload = await this.providers.generateJson<WorkspaceReviewPayload>(
@@ -695,12 +779,14 @@ export class CodexCore extends EventEmitter {
         WORKSPACE_REVIEW_PROMPT,
         JSON.stringify({
           goal: run.goal,
+          context: contextInjection,
           workspaceContext,
           diff: await this.safeCollectDiff(workspacePath)
         })
       );
 
       this.attachArtifact(run.id, "note", "Review Findings", JSON.stringify(reviewPayload, null, 2));
+      this.integrateWorkspaceCriticFeedback(run, reviewPayload);
       await this.finalizeRun(run.id);
       return;
     }
@@ -715,6 +801,7 @@ export class CodexCore extends EventEmitter {
         architecture: this.findArtifactContent(run.id, "Architecture"),
         plan: this.findArtifactContent(run.id, "Task Plan"),
         checkpoints: this.findArtifactContent(run.id, "Execution Checkpoints"),
+        context: contextInjection,
         workspaceContext,
         environment: buildExecutionEnvironment()
       })
@@ -733,6 +820,7 @@ export class CodexCore extends EventEmitter {
       model,
       workspacePath,
       workspaceContext,
+      contextInjection,
       blueprint.files
     );
 
@@ -801,6 +889,7 @@ export class CodexCore extends EventEmitter {
     model: string,
     workspacePath: string,
     workspaceContext: string,
+    contextInjection: string,
     blueprintFiles: ExecutionBlueprintFilePayload[]
   ): Promise<ExecutionFilePayload[]> {
     const plannedFiles = blueprintFiles.slice(0, 14);
@@ -833,6 +922,7 @@ export class CodexCore extends EventEmitter {
             architecture: this.findArtifactContent(run.id, "Architecture"),
             taskPlan: this.findArtifactContent(run.id, "Task Plan"),
             checkpoints: this.findArtifactContent(run.id, "Execution Checkpoints"),
+            context: contextInjection,
             workspaceSummary: workspaceContext.slice(0, 12_000),
             existingContent: existingContent ? existingContent.slice(0, 12_000) : null
           })
@@ -946,9 +1036,11 @@ export class CodexCore extends EventEmitter {
     const payload = JSON.parse(approval.payload) as QueuedAction;
 
     if (payload.kind === "write-batch") {
+      const writtenPaths: string[] = [];
       for (const file of payload.files) {
         file.path = this.workspace.validateRelativePath(workspacePath, file.path);
         const writtenFile = await this.workspace.writeWorkspaceFile(workspacePath, file.path, file.content);
+        writtenPaths.push(file.path);
         this.attachArtifact(
           run.id,
           "note",
@@ -958,6 +1050,9 @@ export class CodexCore extends EventEmitter {
         this.pushEvent(run.id, "worker", "decision", `Wrote ${file.path}.`);
       }
 
+      this.recordTraceFiles(run, writtenPaths);
+      const contextBundle = await this.refreshProjectContext(run.projectId, "file-write", workspacePath);
+      this.attachContextArtifacts(run.id, contextBundle);
       return;
     }
 
@@ -967,22 +1062,18 @@ export class CodexCore extends EventEmitter {
     }
 
     const result = await this.commands.run(payload.command, workspacePath);
-    this.attachArtifact(
-      run.id,
-      "log",
-      `Command: ${payload.command}`,
-      [
-        `Reason: ${payload.reason}`,
-        `Success: ${result.success}`,
-        `Exit code: ${result.code ?? "unknown"}`,
-        `CWD: ${result.cwd}`,
-        "",
-        result.combined || "(no output)"
-      ].join("\n")
-    );
+    const analysis = analyzeCommandResult(result);
+    this.recordTraceCommand(run, result, analysis);
+    this.attachArtifact(run.id, "log", `Command: ${payload.command}`, formatCommandArtifact(payload.reason, result, analysis));
+    this.attachArtifact(run.id, "note", `Command Analysis: ${payload.command}`, JSON.stringify(analysis, null, 2));
 
     if (!result.success) {
       this.pushEvent(run.id, "worker", "log", `Command failed: ${payload.command}`);
+      const didQueueSelfHeal = await this.trySelfHealCommand(run, payload, result, analysis);
+      if (didQueueSelfHeal) {
+        return;
+      }
+
       throw new Error(
         [
           `Command failed: ${payload.command}`,
@@ -1009,6 +1100,34 @@ export class CodexCore extends EventEmitter {
 
     const diff = await this.safeCollectDiff(workspacePath);
     this.attachArtifact(run.id, "diff", "Workspace Diff", diff);
+
+    const qaResults = await this.runContinuousQa(run, workspacePath);
+    const failedQa = qaResults.find((entry) => !entry.result.success);
+    if (failedQa) {
+      const didQueueSelfHeal = await this.trySelfHealCommand(
+        run,
+        {
+          command: failedQa.command,
+          reason: failedQa.reason
+        },
+        failedQa.result,
+        failedQa.analysis
+      );
+
+      if (didQueueSelfHeal) {
+        run.stage = "execution";
+        run.status = "waiting_approval";
+        run.updatedAt = nowIso();
+        await this.persist();
+        await this.advanceExecutionQueue(run.id);
+        return;
+      }
+
+      throw new Error(`Continuous QA failed: ${failedQa.command}\n${failedQa.result.combined.slice(0, 4000)}`);
+    }
+
+    const contextBundle = await this.refreshProjectContext(run.projectId, "qa-complete", workspacePath);
+    this.attachContextArtifacts(run.id, contextBundle);
 
     run.stage = "done";
     run.status = "done";
@@ -1077,6 +1196,7 @@ export class CodexCore extends EventEmitter {
       existing.kind = kind;
       existing.content = content;
       existing.createdAt = nowIso();
+      this.recordTraceArtifact(runId, existing.label);
       this.emit("artifact", existing);
       return existing;
     }
@@ -1092,6 +1212,7 @@ export class CodexCore extends EventEmitter {
 
     this.state.artifacts.unshift(artifact);
     this.requireRun(runId).artifactIds.push(artifact.id);
+    this.recordTraceArtifact(runId, artifact.label);
     this.emit("artifact", artifact);
     return artifact;
   }
@@ -1121,6 +1242,504 @@ export class CodexCore extends EventEmitter {
     this.attachArtifact(run.id, "log", "Run Error", details);
     this.pushEvent(run.id, "system", "log", message);
     await this.persist();
+  }
+
+  private async refreshProjectContext(
+    projectId: string,
+    reason: string,
+    workspacePathOverride?: string
+  ): Promise<ProjectContextBundle> {
+    const project = this.requireProject(projectId);
+    const workspacePath = workspacePathOverride || project.workspacePath;
+    const timestamp = nowIso();
+    const files = await this.workspace.listWorkspaceFiles(workspacePath, 600);
+    const existingInsights = this.state.fileInsights.filter((insight) => insight.projectId === projectId);
+    const existingByPath = new Map(existingInsights.map((insight) => [insight.path, insight]));
+    const currentPaths = new Set(files);
+    const changedFiles: string[] = [];
+    const reusedFiles: string[] = [];
+    const removedFiles = existingInsights
+      .filter((insight) => !currentPaths.has(insight.path))
+      .map((insight) => insight.path);
+    const nextInsights: FileInsight[] = [];
+
+    for (const file of files) {
+      const metadata = await this.workspace.getWorkspaceFileMetadata(workspacePath, file);
+      if (!metadata) {
+        continue;
+      }
+
+      const existing = existingByPath.get(metadata.path);
+      if (existing && existing.contentHash === metadata.contentHash) {
+        reusedFiles.push(metadata.path);
+        nextInsights.push({
+          ...existing,
+          size: metadata.size,
+          mtimeMs: metadata.mtimeMs
+        });
+        continue;
+      }
+
+      changedFiles.push(metadata.path);
+      const content =
+        metadata.size <= 140_000
+          ? await this.workspace.readWorkspaceFileIfExists(workspacePath, metadata.path)
+          : null;
+
+      nextInsights.push(
+        createFileInsight({
+          existingId: existing?.id,
+          projectId,
+          path: metadata.path,
+          size: metadata.size,
+          mtimeMs: metadata.mtimeMs,
+          contentHash: metadata.contentHash,
+          content: content || "",
+          updatedAt: timestamp
+        })
+      );
+    }
+
+    enrichFileRelationships(nextInsights);
+
+    this.state.fileInsights = [
+      ...this.state.fileInsights.filter((insight) => insight.projectId !== projectId),
+      ...nextInsights
+    ];
+
+    const readme = await readFirstWorkspaceFile(this.workspace, workspacePath, [
+      "README.md",
+      "readme.md",
+      "README.txt"
+    ]);
+    const packageJson = await this.workspace.readWorkspaceFileIfExists(workspacePath, "package.json");
+    const latestGoal = this.state.runs.find((run) => run.projectId === projectId)?.goal;
+    const existingContext = this.state.projectContexts.find((context) => context.projectId === projectId);
+    const fingerprint = createHash("sha256")
+      .update(nextInsights.map((insight) => `${insight.path}:${insight.contentHash}`).sort().join("|"))
+      .digest("hex");
+
+    const context: ProjectContext = {
+      id: existingContext?.id || createId("project_context"),
+      projectId,
+      summary: deriveProjectSummary(project, nextInsights, readme, latestGoal),
+      purpose: deriveProjectPurpose(project, readme, latestGoal),
+      techStack: deriveTechStack(files, packageJson, nextInsights),
+      keyFiles: selectKeyFiles(nextInsights),
+      entryPoints: nextInsights.filter((insight) => insight.isEntryPoint).map((insight) => insight.path).slice(0, 16),
+      coreModules: nextInsights.filter((insight) => insight.isCoreModule).map((insight) => insight.path).slice(0, 20),
+      criticNotes: existingContext?.criticNotes?.slice(0, 20) || [],
+      fileFingerprint: fingerprint,
+      version: existingContext && existingContext.fileFingerprint !== fingerprint ? existingContext.version + 1 : existingContext?.version || 1,
+      updatedAt: timestamp
+    };
+
+    this.state.projectContexts = [
+      context,
+      ...this.state.projectContexts.filter((entry) => entry.projectId !== projectId)
+    ];
+
+    const update: ContextUpdateRecord = {
+      id: createId("context_update"),
+      projectId,
+      reason,
+      changedFiles,
+      removedFiles,
+      reusedFiles,
+      createdAt: timestamp
+    };
+
+    this.state.contextUpdates.unshift(update);
+    this.state.contextUpdates = this.state.contextUpdates.slice(0, 500);
+
+    return {
+      context,
+      fileInsights: nextInsights,
+      update
+    };
+  }
+
+  private attachContextArtifacts(runId: string, bundle: ProjectContextBundle): void {
+    this.attachArtifact(runId, "note", "Project Context", JSON.stringify(bundle.context, null, 2));
+    this.attachArtifact(
+      runId,
+      "note",
+      "Workspace Intelligence",
+      JSON.stringify(
+        {
+          filesAnalyzed: bundle.fileInsights.length,
+          files: bundle.fileInsights.slice(0, 80).map((insight) => ({
+            path: insight.path,
+            purpose: insight.purpose,
+            role: insight.role,
+            language: insight.language,
+            imports: insight.imports.slice(0, 12),
+            exports: insight.exports.slice(0, 12),
+            relatedFiles: insight.relatedFiles.slice(0, 12)
+          }))
+        },
+        null,
+        2
+      )
+    );
+    this.attachArtifact(runId, "note", "Context Update", JSON.stringify(bundle.update, null, 2));
+  }
+
+  private buildContextInjection(run: Run, bundle: ProjectContextBundle): string {
+    const memory = this.state.threadMemories.find((entry) => entry.threadId === run.threadId);
+    const previousRuns = this.state.runs
+      .filter((entry) => entry.threadId === run.threadId && entry.id !== run.id)
+      .sort((left, right) => Date.parse(right.createdAt) - Date.parse(left.createdAt))
+      .slice(0, 6)
+      .map((entry) => ({
+        goal: entry.goal,
+        mode: entry.mode,
+        stage: entry.stage,
+        status: entry.status,
+        updatedAt: entry.updatedAt
+      }));
+    const previousTraces = this.state.executionTraces
+      .filter((trace) => trace.projectId === run.projectId && trace.runId !== run.id)
+      .sort((left, right) => Date.parse(right.updatedAt) - Date.parse(left.updatedAt))
+      .slice(0, 4)
+      .map((trace) => ({
+        task: trace.task,
+        changedFiles: trace.changedFiles.slice(0, 12),
+        commands: trace.commands.slice(-6).map((command) => ({
+          command: command.command,
+          success: command.success,
+          summary: command.analysis.summary
+        }))
+      }));
+
+    return JSON.stringify(
+      {
+        projectContext: bundle.context,
+        fileIntelligence: bundle.fileInsights.slice(0, 40).map((insight) => ({
+          path: insight.path,
+          purpose: insight.purpose,
+          role: insight.role,
+          language: insight.language,
+          isEntryPoint: insight.isEntryPoint,
+          isCoreModule: insight.isCoreModule,
+          relatedFiles: insight.relatedFiles.slice(0, 8)
+        })),
+        incrementalUpdate: bundle.update,
+        threadMemory: memory || null,
+        previousRuns,
+        previousExecutionTraces: previousTraces
+      },
+      null,
+      2
+    ).slice(0, 24_000);
+  }
+
+  private updateThreadMemory(run: Run): ThreadMemory {
+    const timestamp = nowIso();
+    const existing = this.state.threadMemories.find((memory) => memory.threadId === run.threadId);
+    const intent = summarizeIntent(run.goal);
+    const memory: ThreadMemory = existing || {
+      id: createId("thread_memory"),
+      threadId: run.threadId,
+      projectId: run.projectId,
+      recentGoals: [],
+      intentHistory: [],
+      updatedAt: timestamp
+    };
+
+    memory.recentGoals = appendUnique(memory.recentGoals, run.goal, 12);
+    memory.intentHistory = appendUnique(memory.intentHistory, intent, 20);
+    memory.updatedAt = timestamp;
+
+    if (!existing) {
+      this.state.threadMemories.unshift(memory);
+    }
+
+    return memory;
+  }
+
+  private ensureExecutionTrace(run: Run): ExecutionTrace {
+    const existing = this.state.executionTraces.find((trace) => trace.runId === run.id);
+    if (existing) {
+      return existing;
+    }
+
+    const timestamp = nowIso();
+    const trace: ExecutionTrace = {
+      id: createId("trace"),
+      runId: run.id,
+      projectId: run.projectId,
+      task: run.goal,
+      changedFiles: [],
+      commands: [],
+      artifacts: [],
+      createdAt: timestamp,
+      updatedAt: timestamp
+    };
+
+    this.state.executionTraces.unshift(trace);
+    return trace;
+  }
+
+  private recordTraceFiles(run: Run, files: string[]): void {
+    const trace = this.ensureExecutionTrace(run);
+    trace.changedFiles = appendManyUnique(trace.changedFiles, files, 200);
+    trace.updatedAt = nowIso();
+  }
+
+  private recordTraceCommand(run: Run, result: CommandResult, analysis: CommandAnalysis): void {
+    const trace = this.ensureExecutionTrace(run);
+    trace.commands.push({
+      command: result.command,
+      success: result.success,
+      exitCode: result.code,
+      durationMs: result.durationMs,
+      analysis,
+      createdAt: nowIso()
+    });
+    trace.commands = trace.commands.slice(-80);
+    trace.updatedAt = nowIso();
+  }
+
+  private recordTraceArtifact(runId: string, label: string): void {
+    const run = this.state.runs.find((entry) => entry.id === runId);
+    if (!run) {
+      return;
+    }
+
+    const trace = this.ensureExecutionTrace(run);
+    trace.artifacts = appendUnique(trace.artifacts, label, 120);
+    trace.updatedAt = nowIso();
+  }
+
+  private integrateCriticFeedback(run: Run, review: ReviewPayload): void {
+    const notes = [...review.approvals, ...review.testFocus, ...review.cautions]
+      .map((entry) => entry.trim())
+      .filter(Boolean);
+    this.mergeCriticNotes(run.projectId, notes);
+  }
+
+  private integrateWorkspaceCriticFeedback(run: Run, review: WorkspaceReviewPayload): void {
+    const notes = [
+      review.summary,
+      ...review.findings.map(
+        (finding) => `${finding.severity.toUpperCase()} ${finding.file}: ${finding.issue} Recommendation: ${finding.recommendation}`
+      ),
+      ...review.nextSteps
+    ]
+      .map((entry) => entry.trim())
+      .filter(Boolean);
+    this.mergeCriticNotes(run.projectId, notes);
+  }
+
+  private mergeCriticNotes(projectId: string, notes: string[]): void {
+    if (notes.length === 0) {
+      return;
+    }
+
+    const context = this.state.projectContexts.find((entry) => entry.projectId === projectId);
+    if (!context) {
+      return;
+    }
+
+    context.criticNotes = appendManyUnique(context.criticNotes || [], notes, 24);
+    context.updatedAt = nowIso();
+  }
+
+  private async runContinuousQa(run: Run, workspacePath: string): Promise<QualityCommandResult[]> {
+    const commands = await this.workspace.detectQualityCommands(workspacePath);
+    const results: QualityCommandResult[] = [];
+
+    if (commands.length === 0) {
+      this.attachArtifact(
+        run.id,
+        "note",
+        "Continuous QA",
+        "No package or test/build commands were detected for this workspace."
+      );
+      return results;
+    }
+
+    for (const qaCommand of commands) {
+      const unsafeReason = getUnsafeCommandReason(qaCommand.command);
+      if (unsafeReason) {
+        this.attachArtifact(
+          run.id,
+          "note",
+          `QA Skipped: ${qaCommand.command}`,
+          `Skipped because it violates the command safety policy: ${unsafeReason}`
+        );
+        continue;
+      }
+
+      this.pushEvent(run.id, "qa", "status", `Running QA: ${qaCommand.command}`);
+      const result = await this.commands.run(qaCommand.command, workspacePath, 3 * 60 * 1000);
+      const analysis = analyzeCommandResult(result);
+      this.recordTraceCommand(run, result, analysis);
+      results.push({
+        command: qaCommand.command,
+        reason: qaCommand.reason,
+        result,
+        analysis
+      });
+      this.attachArtifact(
+        run.id,
+        "log",
+        `QA: ${qaCommand.command}`,
+        formatCommandArtifact(qaCommand.reason, result, analysis)
+      );
+
+      if (!result.success) {
+        this.pushEvent(run.id, "qa", "log", `QA failed: ${qaCommand.command}`);
+        break;
+      }
+    }
+
+    this.attachArtifact(
+      run.id,
+      "note",
+      "Continuous QA",
+      JSON.stringify(
+        results.map((entry) => ({
+          command: entry.command,
+          success: entry.result.success,
+          exitCode: entry.result.code,
+          summary: entry.analysis.summary,
+          actionableInsights: entry.analysis.actionableInsights
+        })),
+        null,
+        2
+      )
+    );
+
+    return results;
+  }
+
+  private async trySelfHealCommand(
+    run: Run,
+    failedCommand: ExecutionCommandPayload,
+    result: CommandResult,
+    analysis: CommandAnalysis
+  ): Promise<boolean> {
+    const existingAttempts = this.state.artifacts.filter(
+      (artifact) => artifact.runId === run.id && artifact.label.startsWith("Self-Healing Attempt")
+    ).length;
+
+    if (existingAttempts >= 2) {
+      return false;
+    }
+
+    const provider = run.providerId ? this.requireProvider(run.providerId) : undefined;
+    const model = run.model;
+    if (!provider || !model) {
+      return false;
+    }
+
+    const attempt = existingAttempts + 1;
+    const workspacePath = this.getWorkspacePathForRun(run);
+    this.pushEvent(run.id, "worker", "status", `Diagnosing failure and preparing self-heal attempt ${attempt}.`);
+
+    try {
+      const workspaceContext = await this.workspace.summarizeWorkspace(workspacePath);
+      const contextBundle = await this.refreshProjectContext(run.projectId, `self-heal-${attempt}`, workspacePath);
+      const contextInjection = this.buildContextInjection(run, contextBundle);
+      const rawBlueprint = await this.providers.generateJson<ExecutionBlueprintPayload>(
+        provider,
+        model,
+        SELF_HEAL_PROMPT,
+        JSON.stringify({
+          goal: run.goal,
+          failedCommand,
+          commandResult: {
+            exitCode: result.code,
+            output: result.combined.slice(0, 8000)
+          },
+          analysis,
+          context: contextInjection,
+          workspaceContext: workspaceContext.slice(0, 12_000)
+        })
+      );
+      const blueprint = this.validateExecutionBlueprint(
+        run.id,
+        workspacePath,
+        normalizeExecutionBlueprint(rawBlueprint)
+      );
+
+      this.attachArtifact(
+        run.id,
+        "plan",
+        `Self-Healing Attempt ${attempt}`,
+        JSON.stringify(
+          {
+            failedCommand: failedCommand.command,
+            analysis,
+            blueprint
+          },
+          null,
+          2
+        )
+      );
+
+      const generatedFiles = await this.generateExecutionFiles(
+        run,
+        provider,
+        model,
+        workspacePath,
+        workspaceContext,
+        contextInjection,
+        blueprint.files.slice(0, 6)
+      );
+
+      if (generatedFiles.length > 0) {
+        const writePreview = await this.workspace.buildWritePreview(workspacePath, generatedFiles);
+        this.attachArtifact(run.id, "diff", `Self-Healing Diff ${attempt}`, writePreview);
+      }
+
+      const retryCommands =
+        blueprint.commands.length > 0
+          ? blueprint.commands
+          : [
+              {
+                command: failedCommand.command,
+                reason: `Retry after self-healing attempt ${attempt}.`
+              }
+            ];
+      const sanitizedCommands = sanitizeExecutionCommands(retryCommands, generatedFiles);
+      const repairActions: QueuedAction[] = [
+        ...(generatedFiles.length > 0
+          ? [
+              {
+                kind: "write-batch" as const,
+                files: generatedFiles
+              }
+            ]
+          : []),
+        ...sanitizedCommands.commands.map<QueuedAction>((command) => ({
+          kind: "shell",
+          command: command.command,
+          reason: command.reason
+        }))
+      ];
+
+      if (repairActions.length === 0) {
+        return false;
+      }
+
+      const nextQueue = [...this.getExecutionQueue(run.id), ...repairActions];
+      this.attachArtifact(run.id, "plan", "Execution Queue", JSON.stringify(nextQueue, null, 2));
+      this.pushEvent(run.id, "worker", "decision", `Queued self-healing attempt ${attempt}.`);
+      run.status = "waiting_approval";
+      run.updatedAt = nowIso();
+      return true;
+    } catch (error) {
+      this.attachArtifact(
+        run.id,
+        "log",
+        `Self-Healing Failed ${attempt}`,
+        error instanceof Error ? error.message : "Unknown self-healing error."
+      );
+      return false;
+    }
   }
 
   private validateExecutionBlueprint(
@@ -1230,6 +1849,50 @@ export class CodexCore extends EventEmitter {
     return dirty;
   }
 
+  private pruneOrphanIntelligenceState(): boolean {
+    let dirty = false;
+    const validProjectIds = new Set(this.state.projects.map((project) => project.id));
+    const validThreadIds = new Set(this.state.threads.map((thread) => thread.id));
+    const validRunIds = new Set(this.state.runs.map((run) => run.id));
+
+    const nextProjectContexts = this.state.projectContexts.filter((context) => validProjectIds.has(context.projectId));
+    const nextFileInsights = this.state.fileInsights.filter((insight) => validProjectIds.has(insight.projectId));
+    const nextContextUpdates = this.state.contextUpdates.filter((update) => validProjectIds.has(update.projectId));
+    const nextExecutionTraces = this.state.executionTraces.filter(
+      (trace) => validProjectIds.has(trace.projectId) && validRunIds.has(trace.runId)
+    );
+    const nextThreadMemories = this.state.threadMemories.filter(
+      (memory) => validProjectIds.has(memory.projectId) && validThreadIds.has(memory.threadId)
+    );
+
+    if (nextProjectContexts.length !== this.state.projectContexts.length) {
+      this.state.projectContexts = nextProjectContexts;
+      dirty = true;
+    }
+
+    if (nextFileInsights.length !== this.state.fileInsights.length) {
+      this.state.fileInsights = nextFileInsights;
+      dirty = true;
+    }
+
+    if (nextContextUpdates.length !== this.state.contextUpdates.length) {
+      this.state.contextUpdates = nextContextUpdates;
+      dirty = true;
+    }
+
+    if (nextExecutionTraces.length !== this.state.executionTraces.length) {
+      this.state.executionTraces = nextExecutionTraces;
+      dirty = true;
+    }
+
+    if (nextThreadMemories.length !== this.state.threadMemories.length) {
+      this.state.threadMemories = nextThreadMemories;
+      dirty = true;
+    }
+
+    return dirty;
+  }
+
   private getPrimaryThreadForProject(projectId: string): Thread | undefined {
     return this.state.threads
       .filter((thread) => thread.projectId === projectId)
@@ -1301,6 +1964,523 @@ export class CodexCore extends EventEmitter {
     await this.store.save(this.state);
     this.emit("snapshot", this.getSnapshot());
   }
+}
+
+function createFileInsight({
+  content,
+  contentHash,
+  existingId,
+  mtimeMs,
+  path: relativePath,
+  projectId,
+  size,
+  updatedAt
+}: {
+  existingId?: string;
+  projectId: string;
+  path: string;
+  size: number;
+  mtimeMs: number;
+  contentHash: string;
+  content: string;
+  updatedAt: string;
+}): FileInsight {
+  const language = detectLanguage(relativePath);
+  const role = classifyFileRole(relativePath, content);
+  const imports = extractImports(relativePath, content);
+  const exports = extractExports(relativePath, content);
+  const isEntryPoint = role === "entry" || hasEntryPointMarker(relativePath, content);
+  const isCoreModule = role === "core";
+
+  return {
+    id: existingId || createId("file_insight"),
+    projectId,
+    path: relativePath,
+    purpose: describeFilePurpose(relativePath, role, language, content),
+    role,
+    language,
+    imports,
+    exports,
+    relatedFiles: [],
+    isEntryPoint,
+    isCoreModule,
+    size,
+    mtimeMs,
+    contentHash,
+    updatedAt
+  };
+}
+
+function enrichFileRelationships(insights: FileInsight[]): void {
+  const allPaths = new Set(insights.map((insight) => insight.path));
+  const inboundCounts = new Map<string, number>();
+
+  for (const insight of insights) {
+    insight.relatedFiles = resolveRelatedFiles(insight.path, insight.imports, allPaths).slice(0, 24);
+    for (const relatedFile of insight.relatedFiles) {
+      inboundCounts.set(relatedFile, (inboundCounts.get(relatedFile) || 0) + 1);
+    }
+  }
+
+  for (const insight of insights) {
+    const inboundCount = inboundCounts.get(insight.path) || 0;
+    if (inboundCount >= 2 && canPromoteToCore(insight.role)) {
+      insight.isCoreModule = true;
+      if (!insight.isEntryPoint) {
+        insight.role = "core";
+      }
+    }
+  }
+}
+
+function resolveRelatedFiles(sourcePath: string, imports: string[], allPaths: Set<string>): string[] {
+  const related = new Set<string>();
+
+  for (const imported of imports) {
+    if (!imported.startsWith(".")) {
+      continue;
+    }
+
+    const joined = normalizeRelativePath(path.posix.join(path.posix.dirname(sourcePath), imported));
+    const candidates = [
+      joined,
+      `${joined}.ts`,
+      `${joined}.tsx`,
+      `${joined}.js`,
+      `${joined}.jsx`,
+      `${joined}.json`,
+      `${joined}.css`,
+      `${joined}.py`,
+      `${joined}/index.ts`,
+      `${joined}/index.tsx`,
+      `${joined}/index.js`,
+      `${joined}/index.jsx`
+    ];
+
+    for (const candidate of candidates) {
+      if (allPaths.has(candidate) && candidate !== sourcePath) {
+        related.add(candidate);
+        break;
+      }
+    }
+  }
+
+  return Array.from(related);
+}
+
+async function readFirstWorkspaceFile(
+  workspace: WorkspaceService,
+  workspacePath: string,
+  candidates: string[]
+): Promise<string | null> {
+  for (const candidate of candidates) {
+    const content = await workspace.readWorkspaceFileIfExists(workspacePath, candidate);
+    if (content) {
+      return content;
+    }
+  }
+
+  return null;
+}
+
+function deriveProjectSummary(
+  project: Project,
+  insights: FileInsight[],
+  readme: string | null,
+  latestGoal?: string
+): string {
+  const heading = extractReadmeHeading(readme);
+  const languages = appendManyUnique([], insights.map((insight) => insight.language).filter(Boolean), 5);
+  const coreFiles = insights.filter((insight) => insight.isCoreModule || insight.isEntryPoint).length;
+  const subject = heading || latestGoal || `${project.name} workspace`;
+  return `${project.name}: ${subject}. Indexed ${insights.length} files, including ${coreFiles} entry/core files${
+    languages.length > 0 ? ` across ${languages.join(", ")}` : ""
+  }.`;
+}
+
+function deriveProjectPurpose(project: Project, readme: string | null, latestGoal?: string): string {
+  const paragraph = extractReadmeParagraph(readme);
+  if (paragraph) {
+    return paragraph;
+  }
+
+  if (latestGoal) {
+    return `Current development purpose inferred from recent goal: ${latestGoal}`;
+  }
+
+  return `Software project workspace for ${project.name}.`;
+}
+
+function deriveTechStack(files: string[], packageJson: string | null, insights: FileInsight[]): string[] {
+  const stack: string[] = [];
+  const add = (value: string) => {
+    if (!stack.includes(value)) {
+      stack.push(value);
+    }
+  };
+
+  if (files.some((file) => file === "package.json")) {
+    add("Node.js");
+  }
+
+  if (files.some((file) => file.endsWith(".ts") || file.endsWith(".tsx") || file === "tsconfig.json")) {
+    add("TypeScript");
+  }
+
+  if (files.some((file) => file.endsWith(".py") || file === "pyproject.toml" || file === "requirements.txt")) {
+    add("Python");
+  }
+
+  if (files.some((file) => file === "Cargo.toml" || file.endsWith(".rs"))) {
+    add("Rust");
+  }
+
+  if (files.some((file) => file === "go.mod" || file.endsWith(".go"))) {
+    add("Go");
+  }
+
+  if (packageJson) {
+    try {
+      const parsed = JSON.parse(packageJson) as {
+        dependencies?: Record<string, string>;
+        devDependencies?: Record<string, string>;
+      };
+      const deps = new Set([
+        ...Object.keys(parsed.dependencies || {}),
+        ...Object.keys(parsed.devDependencies || {})
+      ]);
+      if (deps.has("react")) add("React");
+      if (deps.has("vue")) add("Vue");
+      if (deps.has("svelte")) add("Svelte");
+      if (deps.has("vite")) add("Vite");
+      if (deps.has("electron")) add("Electron");
+      if (deps.has("express")) add("Express");
+      if (deps.has("next")) add("Next.js");
+      if (deps.has("typescript")) add("TypeScript");
+    } catch {
+      // Leave stack inference to filenames when package.json is malformed.
+    }
+  }
+
+  for (const insight of insights) {
+    if (insight.language === "HTML") add("HTML");
+    if (insight.language === "CSS") add("CSS");
+  }
+
+  return stack.slice(0, 16);
+}
+
+function selectKeyFiles(insights: FileInsight[]): string[] {
+  return [...insights]
+    .sort((left, right) => scoreKeyFile(right) - scoreKeyFile(left) || left.path.localeCompare(right.path))
+    .slice(0, 24)
+    .map((insight) => insight.path);
+}
+
+function scoreKeyFile(insight: FileInsight): number {
+  let score = 0;
+  if (insight.isEntryPoint) score += 100;
+  if (insight.isCoreModule) score += 80;
+  if (insight.role === "config") score += 60;
+  if (insight.role === "docs") score += 35;
+  if (insight.path === "package.json") score += 50;
+  if (insight.path.includes("/")) score += 5;
+  return score;
+}
+
+function classifyFileRole(relativePath: string, content: string): FileInsight["role"] {
+  const normalized = relativePath.toLowerCase();
+  const basename = path.posix.basename(normalized);
+
+  if (/readme|changelog|license|docs\//.test(normalized) || normalized.endsWith(".md")) {
+    return "docs";
+  }
+
+  if (
+    basename === "package.json" ||
+    basename === "tsconfig.json" ||
+    basename.startsWith("vite.config") ||
+    basename.startsWith("webpack.config") ||
+    basename.startsWith("eslint.config") ||
+    basename.startsWith("tailwind.config") ||
+    basename === "pyproject.toml" ||
+    basename === "requirements.txt" ||
+    basename === "cargo.toml" ||
+    basename === "go.mod" ||
+    basename === "dockerfile"
+  ) {
+    return "config";
+  }
+
+  if (/(\btests?\b|__tests__|\.test\.|\.spec\.)/.test(normalized)) {
+    return "test";
+  }
+
+  if (/\.(png|jpg|jpeg|gif|svg|ico|webp|woff2?|ttf|mp3|mp4|wav)$/.test(normalized)) {
+    return "asset";
+  }
+
+  if (
+    /(^|\/)(main|index|app|server|cli)\.(ts|tsx|js|jsx|py|go|rs)$/.test(normalized) ||
+    basename === "index.html" ||
+    hasEntryPointMarker(relativePath, content)
+  ) {
+    return "entry";
+  }
+
+  if (/^(src|app|packages|lib|core|services|components)\//.test(normalized)) {
+    return "core";
+  }
+
+  return "support";
+}
+
+function describeFilePurpose(
+  relativePath: string,
+  role: FileInsight["role"],
+  language: string,
+  content: string
+): string {
+  const basename = path.posix.basename(relativePath);
+  const exported = extractExports(relativePath, content).slice(0, 3);
+  const exportSuffix = exported.length > 0 ? ` Exposes ${exported.join(", ")}.` : "";
+
+  if (role === "entry") {
+    return `${basename} starts or renders part of the application.${exportSuffix}`;
+  }
+
+  if (role === "core") {
+    return `${basename} contains core ${language || "project"} implementation logic.${exportSuffix}`;
+  }
+
+  if (role === "config") {
+    return `${basename} configures tooling, dependencies, or runtime behavior.`;
+  }
+
+  if (role === "test") {
+    return `${basename} validates project behavior.`;
+  }
+
+  if (role === "docs") {
+    return `${basename} documents project purpose, usage, or decisions.`;
+  }
+
+  if (role === "asset") {
+    return `${basename} is a static asset used by the application.`;
+  }
+
+  return `${basename} supports the project.${exportSuffix}`;
+}
+
+function detectLanguage(relativePath: string): string {
+  const extension = path.posix.extname(relativePath).toLowerCase();
+  const languageByExtension: Record<string, string> = {
+    ".ts": "TypeScript",
+    ".tsx": "TypeScript React",
+    ".js": "JavaScript",
+    ".jsx": "JavaScript React",
+    ".json": "JSON",
+    ".py": "Python",
+    ".go": "Go",
+    ".rs": "Rust",
+    ".java": "Java",
+    ".kt": "Kotlin",
+    ".rb": "Ruby",
+    ".php": "PHP",
+    ".cs": "C#",
+    ".swift": "Swift",
+    ".html": "HTML",
+    ".css": "CSS",
+    ".scss": "SCSS",
+    ".md": "Markdown",
+    ".toml": "TOML",
+    ".yml": "YAML",
+    ".yaml": "YAML"
+  };
+
+  return languageByExtension[extension] || "";
+}
+
+function extractImports(relativePath: string, content: string): string[] {
+  const imports = new Set<string>();
+  const patterns = [
+    /import\s+(?:type\s+)?[\s\S]*?\s+from\s+["']([^"']+)["']/g,
+    /import\s+["']([^"']+)["']/g,
+    /require\(\s*["']([^"']+)["']\s*\)/g,
+    /@import\s+["']([^"']+)["']/g
+  ];
+
+  for (const pattern of patterns) {
+    for (const match of content.matchAll(pattern)) {
+      imports.add(match[1]);
+    }
+  }
+
+  if (relativePath.endsWith(".py")) {
+    for (const match of content.matchAll(/^\s*(?:from\s+([\w.]+)\s+import|import\s+([\w.]+))/gm)) {
+      imports.add(match[1] || match[2]);
+    }
+  }
+
+  return Array.from(imports).slice(0, 40);
+}
+
+function extractExports(relativePath: string, content: string): string[] {
+  const exports = new Set<string>();
+
+  for (const match of content.matchAll(/export\s+(?:default\s+)?(?:async\s+)?(?:class|function|const|let|var|interface|type|enum)?\s*([A-Za-z0-9_$]*)/g)) {
+    exports.add(match[1] || "default");
+  }
+
+  for (const match of content.matchAll(/module\.exports(?:\.([A-Za-z0-9_$]+))?\s*=/g)) {
+    exports.add(match[1] || "module.exports");
+  }
+
+  if (relativePath.endsWith(".py")) {
+    for (const match of content.matchAll(/^\s*(?:class|def)\s+([A-Za-z_][A-Za-z0-9_]*)/gm)) {
+      exports.add(match[1]);
+    }
+  }
+
+  return Array.from(exports).filter(Boolean).slice(0, 40);
+}
+
+function hasEntryPointMarker(relativePath: string, content: string): boolean {
+  const normalized = relativePath.toLowerCase();
+  return (
+    normalized.endsWith(".py") && content.includes('if __name__ == "__main__"')
+  ) || (
+    /\.(tsx|jsx|ts|js)$/.test(normalized) && /createRoot\(|app\.listen\(|new BrowserWindow\(|program\.parse\(/.test(content)
+  );
+}
+
+function canPromoteToCore(role: FileInsight["role"]): boolean {
+  return role !== "docs" && role !== "config" && role !== "test" && role !== "asset";
+}
+
+function extractReadmeHeading(readme: string | null): string | null {
+  if (!readme) {
+    return null;
+  }
+
+  const heading = readme.match(/^#\s+(.+)$/m)?.[1]?.trim();
+  return heading || null;
+}
+
+function extractReadmeParagraph(readme: string | null): string | null {
+  if (!readme) {
+    return null;
+  }
+
+  const paragraph = readme
+    .replace(/^#\s+.+$/m, "")
+    .split(/\n\s*\n/)
+    .map((entry) => entry.replace(/\s+/g, " ").trim())
+    .find((entry) => entry && !entry.startsWith("#"));
+  return paragraph ? paragraph.slice(0, 500) : null;
+}
+
+function summarizeIntent(goal: string): string {
+  const normalized = goal.trim().replace(/\s+/g, " ");
+  if (normalized.length <= 120) {
+    return normalized;
+  }
+
+  return `${normalized.slice(0, 117)}...`;
+}
+
+function appendUnique(items: string[], item: string, limit: number): string[] {
+  const trimmed = item.trim();
+  if (!trimmed) {
+    return items.slice(-limit);
+  }
+
+  return [...items.filter((entry) => entry !== trimmed), trimmed].slice(-limit);
+}
+
+function appendManyUnique(items: string[], nextItems: string[], limit: number): string[] {
+  let result = [...items];
+  for (const item of nextItems) {
+    result = appendUnique(result, item, limit);
+  }
+
+  return result.slice(-limit);
+}
+
+function analyzeCommandResult(result: CommandResult): CommandAnalysis {
+  if (result.success) {
+    return {
+      summary: "Command completed successfully.",
+      failureType: "none",
+      actionableInsights: []
+    };
+  }
+
+  const output = result.combined || result.stderr || result.stdout || "";
+  const normalized = output.toLowerCase();
+  const command = result.command.toLowerCase();
+  const insights: string[] = [];
+  let failureType: CommandAnalysis["failureType"] = "unknown";
+
+  if (normalized.includes("process terminated after timeout") || normalized.includes("timed out")) {
+    failureType = "timeout";
+    insights.push("The command timed out; narrow the command, disable watch mode, or fix a hanging process.");
+  } else if (normalized.includes("missing script")) {
+    failureType = "missing-script";
+    insights.push("The package script does not exist; add it to package.json or run the correct script.");
+  } else if (/is not recognized|command not found|not found:|enoent/.test(normalized)) {
+    failureType = "command-not-found";
+    insights.push("A required executable is unavailable; check package scripts, dependencies, or PATH.");
+  } else if (/cannot find module|module not found|err_module_not_found|no module named/.test(normalized)) {
+    failureType = "dependency";
+    insights.push("A dependency or import target is missing; verify package metadata and import paths.");
+  } else if (/permission denied|eperm|eacces|access is denied/.test(normalized)) {
+    failureType = "permission";
+    insights.push("The command lacks filesystem or process permission; avoid protected paths and locked files.");
+  } else if (/econn|enotfound|network|fetch failed|unable to get local issuer certificate/.test(normalized)) {
+    failureType = "network";
+    insights.push("The command likely depends on network access or package registry connectivity.");
+  } else if (/error ts\d+|typescript|tsc|compilation failed|build failed|syntaxerror/.test(normalized) || command.includes("build")) {
+    failureType = "compile";
+    insights.push("Compilation failed; inspect the first compiler error and repair the referenced file/config.");
+  } else if (/assert|expected|received|failing|failed tests?|pytest|jest|vitest/.test(normalized) || command.includes("test")) {
+    failureType = "test";
+    insights.push("A test assertion failed; update implementation or tests based on the failing case.");
+  } else if (/typeerror|referenceerror|rangeerror|uncaught|exception/.test(normalized)) {
+    failureType = "runtime";
+    insights.push("Runtime code failed; inspect stack traces and ensure required values are initialized.");
+  }
+
+  if (result.code !== null) {
+    insights.push(`Process exited with code ${result.code}.`);
+  }
+
+  return {
+    summary: summarizeCommandFailure(result, failureType),
+    failureType,
+    actionableInsights: appendManyUnique([], insights, 6)
+  };
+}
+
+function summarizeCommandFailure(result: CommandResult, failureType: CommandAnalysis["failureType"]): string {
+  const output = (result.combined || "").split("\n").map((line) => line.trim()).filter(Boolean);
+  const firstUsefulLine = output.find((line) => !/^\s*>/.test(line)) || output[0] || "No command output was captured.";
+  return `${failureType === "unknown" ? "Command failed" : `Detected ${failureType} failure`}: ${firstUsefulLine.slice(0, 240)}`;
+}
+
+function formatCommandArtifact(reason: string, result: CommandResult, analysis: CommandAnalysis): string {
+  return [
+    `Reason: ${reason}`,
+    `Success: ${result.success}`,
+    `Exit code: ${result.code ?? "unknown"}`,
+    `Duration: ${result.durationMs}ms`,
+    `CWD: ${result.cwd}`,
+    "",
+    "Analysis:",
+    JSON.stringify(analysis, null, 2),
+    "",
+    result.combined || "(no output)"
+  ].join("\n");
 }
 
 function normalizeExecutionBlueprint(payload: Partial<ExecutionBlueprintPayload>): ExecutionBlueprintPayload {

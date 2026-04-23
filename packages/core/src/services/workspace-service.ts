@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { mkdir, readFile, readdir, rename, stat, writeFile } from "node:fs/promises";
 import path from "node:path";
 
@@ -27,9 +28,16 @@ const PRIORITY_FILES = [
   "Dockerfile"
 ];
 
+export interface WorkspaceFileMetadata {
+  path: string;
+  size: number;
+  mtimeMs: number;
+  contentHash: string;
+}
+
 export class WorkspaceService {
   async summarizeWorkspace(workspacePath: string): Promise<string> {
-    const files = await this.listFiles(workspacePath);
+    const files = await this.listFiles(workspacePath, 240);
     const selectedFiles = await this.selectFilesForContext(workspacePath, files);
 
     const parts = [
@@ -51,6 +59,69 @@ export class WorkspaceService {
     }
 
     return parts.join("\n");
+  }
+
+  async listWorkspaceFiles(workspacePath: string, maxFiles = 600): Promise<string[]> {
+    return this.listFiles(workspacePath, maxFiles);
+  }
+
+  async getWorkspaceFileMetadata(
+    workspacePath: string,
+    relativePath: string
+  ): Promise<WorkspaceFileMetadata | null> {
+    const filePath = this.resolveWorkspacePath(workspacePath, relativePath);
+
+    try {
+      const [fileStat, content] = await Promise.all([stat(filePath), readFile(filePath)]);
+      return {
+        path: normalizeRelativePath(relativePath),
+        size: fileStat.size,
+        mtimeMs: fileStat.mtimeMs,
+        contentHash: createHash("sha256").update(content).digest("hex")
+      };
+    } catch {
+      return null;
+    }
+  }
+
+  async detectQualityCommands(workspacePath: string): Promise<Array<{ command: string; reason: string }>> {
+    const commands: Array<{ command: string; reason: string }> = [];
+    const packageJson = await this.readWorkspaceFileIfExists(workspacePath, "package.json");
+
+    if (packageJson) {
+      try {
+        const parsed = JSON.parse(packageJson) as { scripts?: Record<string, string> };
+        const scripts = parsed.scripts || {};
+
+        if (scripts.typecheck) {
+          commands.push({ command: "npm run typecheck", reason: "Validate TypeScript types." });
+        }
+
+        if (scripts.lint) {
+          commands.push({ command: "npm run lint", reason: "Run configured lint checks." });
+        }
+
+        if (scripts.test && !/no test specified|placeholder/i.test(scripts.test)) {
+          commands.push({ command: "npm test", reason: "Run the configured test suite." });
+        }
+
+        if (scripts.build) {
+          commands.push({ command: "npm run build", reason: "Verify the project builds successfully." });
+        }
+      } catch {
+        // Ignore malformed package metadata; the agent can still rely on manual validation commands.
+      }
+    }
+
+    const files = commands.length === 0 ? await this.listWorkspaceFiles(workspacePath, 120) : [];
+    const hasPythonProject = files.some((file) => ["pyproject.toml", "requirements.txt", "pytest.ini"].includes(file));
+    const hasPythonTests = files.some((file) => file.startsWith("tests/") && file.endsWith(".py"));
+
+    if (hasPythonProject && hasPythonTests) {
+      commands.push({ command: "python -m pytest", reason: "Run the Python test suite." });
+    }
+
+    return commands.slice(0, 3);
   }
 
   async readWorkspaceFileIfExists(workspacePath: string, relativePath: string): Promise<string | null> {
@@ -116,18 +187,18 @@ export class WorkspaceService {
     return normalized;
   }
 
-  private async listFiles(workspacePath: string): Promise<string[]> {
+  private async listFiles(workspacePath: string, maxFiles: number): Promise<string[]> {
     const result: string[] = [];
 
     async function walk(currentPath: string, relativeBase: string): Promise<void> {
-      if (result.length >= 240) {
+      if (result.length >= maxFiles) {
         return;
       }
 
       const entries = await readdir(currentPath, { withFileTypes: true });
 
       for (const entry of entries) {
-        if (result.length >= 240) {
+        if (result.length >= maxFiles) {
           return;
         }
 

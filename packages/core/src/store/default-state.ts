@@ -102,6 +102,11 @@ export function createDefaultState(dataDir: string): AppState {
     providers: defaultProviders,
     leases: [],
     agentProfiles: defaultAgentProfiles,
+    projectContexts: [],
+    fileInsights: [],
+    contextUpdates: [],
+    executionTraces: [],
+    threadMemories: [],
     settings: {
       dataDir,
       cachedWebAccess: "manual",
