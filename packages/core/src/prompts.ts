@@ -487,6 +487,40 @@ Return JSON with keys:
   ]
 }`;
 
+export const RUN_SUMMARY_PROMPT = `You are the release-summary agent in a Codex-style desktop app.
+Summarize the completed run in concise, developer-friendly language.
+
+Rules:
+- Base the summary on actual changed files, commands, QA results, and project context.
+- Describe only what appears to have been implemented or modified.
+- Keep instructions practical and concrete.
+
+Return JSON with keys:
+{
+  "overview": "short summary",
+  "whatBuilt": ["implemented or modified area"],
+  "howItWorks": ["important runtime or architectural behavior"],
+  "runInstructions": ["how to launch or use it"],
+  "testInstructions": ["how to validate it"],
+  "remainingWork": ["optional known gaps or follow-ups"]
+}`;
+
+export const AUTONOMY_CHECK_PROMPT = `You are the autonomous completion assessor in a Codex-style desktop app.
+Decide whether the run should continue automatically with another implementation pass.
+
+Rules:
+- Continue only when there is clear, meaningful remaining work tied to the user goal or task plan.
+- Do not continue just to polish wording or invent extra features.
+- Prefer a focused next step over a broad rewrite.
+
+Return JSON with keys:
+{
+  "shouldContinue": true,
+  "rationale": "why another pass is or is not needed",
+  "nextGoal": "focused continuation goal",
+  "focusTasks": ["specific remaining tasks to execute next"]
+}`;
+
 export const FILE_GENERATION_PROMPT = `You are the worker agent in a Codex-style desktop app.
 Generate exactly one file for the requested path.
 
@@ -496,6 +530,8 @@ Rules:
 - Do not explain your answer.
 - Match the requested path exactly.
 - If an existing file is provided, preserve and improve it instead of discarding useful parts.
+- Prefer minimal targeted edits for existing project files instead of rewriting unrelated sections.
+- Maintain existing public APIs, imports, naming patterns, and surrounding architecture unless the change requires otherwise.
 - Produce production-quality code and comments only when they are truly helpful.
 - For generated apps, include accessible UI, responsive layout, meaningful empty states, keyboard-friendly controls, and clear README usage.
 - Avoid placeholder-only implementations unless the requested feature is intentionally a stub.`;

@@ -11,11 +11,14 @@ import type {
   CreateThreadInput,
   ExecutionTrace,
   FileInsight,
+  HistoricalKnowledgeEntry,
   ProjectContext,
   Project,
   ProviderProfile,
   ProviderTestResult,
   ResolveApprovalInput,
+  RollbackSnapshot,
+  RunSummaryRecord,
   Run,
   RunEvent,
   SaveProviderInput,
@@ -26,11 +29,13 @@ import type {
 } from "@mcodex/shared";
 import {
   ARCHITECT_PROMPT,
+  AUTONOMY_CHECK_PROMPT,
   EXECUTION_PLAN_PROMPT,
   FILE_GENERATION_PROMPT,
   PLANNER_PROMPT,
   PM_PROMPT,
   REVIEW_PROMPT,
+  RUN_SUMMARY_PROMPT,
   SELF_HEAL_PROMPT,
   WORKSPACE_REVIEW_PROMPT
 } from "../prompts.js";
@@ -105,6 +110,22 @@ interface WorkspaceReviewPayload {
   nextSteps: string[];
 }
 
+interface RunSummaryPayload {
+  overview: string;
+  whatBuilt: string[];
+  howItWorks: string[];
+  runInstructions: string[];
+  testInstructions: string[];
+  remainingWork: string[];
+}
+
+interface AutonomyDecisionPayload {
+  shouldContinue: boolean;
+  rationale: string;
+  nextGoal: string;
+  focusTasks: string[];
+}
+
 interface ProjectContextBundle {
   context: ProjectContext;
   fileInsights: FileInsight[];
@@ -116,6 +137,25 @@ interface QualityCommandResult {
   reason: string;
   result: CommandResult;
   analysis: CommandAnalysis;
+}
+
+interface AlignmentReport {
+  summary: string;
+  matchedTasks: Array<{
+    task: string;
+    files: string[];
+    commands: string[];
+  }>;
+  unalignedFiles: string[];
+  unalignedCommands: string[];
+  remainingTasks: string[];
+  shouldReplan: boolean;
+}
+
+interface ExecutionDirective {
+  reason: string;
+  focusTasks: string[];
+  source: "initial" | "autonomous" | "adaptive";
 }
 
 type QueuedAction =
@@ -180,6 +220,9 @@ export class CodexCore extends EventEmitter {
       contextUpdates: [...this.state.contextUpdates],
       executionTraces: [...this.state.executionTraces],
       threadMemories: [...this.state.threadMemories],
+      runSummaries: [...this.state.runSummaries],
+      historicalKnowledge: [...this.state.historicalKnowledge],
+      rollbackSnapshots: [...this.state.rollbackSnapshots],
       settings: { ...this.state.settings }
     };
   }
@@ -224,6 +267,9 @@ export class CodexCore extends EventEmitter {
     this.state.contextUpdates = this.state.contextUpdates.filter((update) => update.projectId !== projectId);
     this.state.executionTraces = this.state.executionTraces.filter((trace) => trace.projectId !== projectId);
     this.state.threadMemories = this.state.threadMemories.filter((memory) => memory.projectId !== projectId);
+    this.state.runSummaries = this.state.runSummaries.filter((summary) => summary.projectId !== projectId);
+    this.state.historicalKnowledge = this.state.historicalKnowledge.filter((entry) => entry.projectId !== projectId);
+    this.state.rollbackSnapshots = this.state.rollbackSnapshots.filter((snapshot) => snapshot.projectId !== projectId);
 
     if (this.state.settings.defaultProviderId && !this.state.providers.some((provider) => provider.id === this.state.settings.defaultProviderId)) {
       this.state.settings.defaultProviderId = this.state.providers[0]?.id;
@@ -362,6 +408,9 @@ export class CodexCore extends EventEmitter {
       model,
       approvalIds: [],
       artifactIds: [],
+      autonomous: this.state.settings.approvalPolicy === "trusted-workspace",
+      iterationCount: 0,
+      maxIterations: 3,
       createdAt: timestamp,
       updatedAt: timestamp
     };
@@ -497,6 +546,21 @@ export class CodexCore extends EventEmitter {
       dirty = true;
     }
 
+    if (!Array.isArray(this.state.runSummaries)) {
+      this.state.runSummaries = [...baseState.runSummaries];
+      dirty = true;
+    }
+
+    if (!Array.isArray(this.state.historicalKnowledge)) {
+      this.state.historicalKnowledge = [...baseState.historicalKnowledge];
+      dirty = true;
+    }
+
+    if (!Array.isArray(this.state.rollbackSnapshots)) {
+      this.state.rollbackSnapshots = [...baseState.rollbackSnapshots];
+      dirty = true;
+    }
+
     if (!this.state.settings || typeof this.state.settings !== "object") {
       this.state.settings = { ...baseState.settings };
       dirty = true;
@@ -567,7 +631,7 @@ export class CodexCore extends EventEmitter {
       dirty = true;
     }
 
-    if (!this.state.settings.approvalPolicy) {
+    if (!this.state.settings.approvalPolicy || this.state.settings.approvalPolicy === "manual") {
       this.state.settings.approvalPolicy = baseState.settings.approvalPolicy;
       dirty = true;
     }
@@ -586,6 +650,21 @@ export class CodexCore extends EventEmitter {
     }
 
     for (const run of this.state.runs) {
+      if (typeof run.autonomous !== "boolean") {
+        run.autonomous = true;
+        dirty = true;
+      }
+
+      if (typeof run.iterationCount !== "number") {
+        run.iterationCount = 0;
+        dirty = true;
+      }
+
+      if (typeof run.maxIterations !== "number" || run.maxIterations < 1) {
+        run.maxIterations = 3;
+        dirty = true;
+      }
+
       if (run.status === "queued" || run.status === "running") {
         run.status = "error";
         run.stage = "error";
@@ -632,7 +711,9 @@ export class CodexCore extends EventEmitter {
           context: contextInjection
         })
       );
-      this.attachArtifact(run.id, "plan", "Spec", JSON.stringify(spec, null, 2));
+      const normalizedSpec = normalizeSpecPayload(spec, run.goal);
+      this.recordContractRepair(run.id, "Spec", spec, normalizedSpec);
+      this.attachArtifact(run.id, "plan", "Spec", JSON.stringify(normalizedSpec, null, 2));
 
       run.stage = "architecture";
       run.updatedAt = nowIso();
@@ -644,11 +725,13 @@ export class CodexCore extends EventEmitter {
         model,
         ARCHITECT_PROMPT,
         JSON.stringify({
-          spec,
+          spec: normalizedSpec,
           context: contextInjection
         })
       );
-      this.attachArtifact(run.id, "plan", "Architecture", JSON.stringify(architecture, null, 2));
+      const normalizedArchitecture = normalizeArchitecturePayload(architecture);
+      this.recordContractRepair(run.id, "Architecture", architecture, normalizedArchitecture);
+      this.attachArtifact(run.id, "plan", "Architecture", JSON.stringify(normalizedArchitecture, null, 2));
 
       run.stage = "planning";
       run.updatedAt = nowIso();
@@ -660,11 +743,13 @@ export class CodexCore extends EventEmitter {
         model,
         PLANNER_PROMPT,
         JSON.stringify({
-          architecture,
+          architecture: normalizedArchitecture,
           context: contextInjection
         })
       );
-      this.attachArtifact(run.id, "plan", "Task Plan", JSON.stringify(planning, null, 2));
+      const normalizedPlanning = normalizePlanningPayload(planning, normalizedArchitecture);
+      this.recordContractRepair(run.id, "Task Plan", planning, normalizedPlanning);
+      this.attachArtifact(run.id, "plan", "Task Plan", JSON.stringify(normalizedPlanning, null, 2));
 
       run.stage = "review";
       run.updatedAt = nowIso();
@@ -675,10 +760,17 @@ export class CodexCore extends EventEmitter {
         provider,
         model,
         REVIEW_PROMPT,
-        JSON.stringify({ spec, architecture, planning, context: contextInjection })
+        JSON.stringify({
+          spec: normalizedSpec,
+          architecture: normalizedArchitecture,
+          planning: normalizedPlanning,
+          context: contextInjection
+        })
       );
-      this.attachArtifact(run.id, "note", "Execution Checkpoints", JSON.stringify(review, null, 2));
-      this.integrateCriticFeedback(run, review);
+      const normalizedReview = normalizeReviewPayload(review);
+      this.recordContractRepair(run.id, "Execution Checkpoints", review, normalizedReview);
+      this.attachArtifact(run.id, "note", "Execution Checkpoints", JSON.stringify(normalizedReview, null, 2));
+      this.integrateCriticFeedback(run, normalizedReview);
 
       if (run.mode === "ask") {
         run.stage = "done";
@@ -711,8 +803,7 @@ export class CodexCore extends EventEmitter {
 
       run.status = "waiting_approval";
       run.updatedAt = nowIso();
-
-      const approval = this.createApproval(run.id, {
+      await this.enqueueApprovalOrExecute(run, {
         title: "Prepare execution workspace",
         description:
           "Create an isolated git worktree for this run so the current checkout stays untouched.",
@@ -720,10 +811,6 @@ export class CodexCore extends EventEmitter {
         risk: "medium",
         scope: project.workspacePath
       });
-
-      run.approvalIds.push(approval.id);
-      this.pushEvent(run.id, "system", "approval", "Waiting for workspace preparation approval.");
-      await this.persist();
     } catch (error) {
       await this.failRun(run.id, error);
     }
@@ -747,10 +834,14 @@ export class CodexCore extends EventEmitter {
     this.pushEvent(run.id, "system", "status", `Workspace prepared in ${lease.mode} mode.`);
 
     await this.persist();
-    await this.planExecution(run.id);
+    await this.planExecution(run.id, {
+      reason: "Initial execution pass.",
+      focusTasks: [],
+      source: "initial"
+    });
   }
 
-  private async planExecution(runId: string): Promise<void> {
+  private async planExecution(runId: string, directive: ExecutionDirective): Promise<void> {
     const run = this.requireRun(runId);
     const provider = run.providerId ? this.requireProvider(run.providerId) : undefined;
     const model = run.model;
@@ -766,11 +857,23 @@ export class CodexCore extends EventEmitter {
     this.pushEvent(run.id, "worker", "status", "Inspecting workspace.");
     await this.persist();
 
-    const workspaceContext = await this.workspace.summarizeWorkspace(workspacePath);
-    this.attachArtifact(run.id, "note", "Workspace Context", workspaceContext);
+    const planning = this.readStructuredArtifact<PlanningPayload>(
+      run.id,
+      "Task Plan",
+      normalizePlanningPayload
+    );
     const contextBundle = await this.refreshProjectContext(run.projectId, "execution-plan", workspacePath);
     this.attachContextArtifacts(run.id, contextBundle);
     const contextInjection = this.buildContextInjection(run, contextBundle);
+    const workspaceContext = await this.buildTaskWorkspaceContext(
+      run,
+      workspacePath,
+      contextBundle,
+      planning,
+      directive
+    );
+    this.attachArtifact(run.id, "note", "Workspace Context", workspaceContext);
+    this.attachArtifact(run.id, "plan", "Execution Focus", JSON.stringify(directive, null, 2));
 
     if (run.mode === "review") {
       const reviewPayload = await this.providers.generateJson<WorkspaceReviewPayload>(
@@ -785,8 +888,10 @@ export class CodexCore extends EventEmitter {
         })
       );
 
-      this.attachArtifact(run.id, "note", "Review Findings", JSON.stringify(reviewPayload, null, 2));
-      this.integrateWorkspaceCriticFeedback(run, reviewPayload);
+      const normalizedWorkspaceReview = normalizeWorkspaceReviewPayload(reviewPayload);
+      this.recordContractRepair(run.id, "Review Findings", reviewPayload, normalizedWorkspaceReview);
+      this.attachArtifact(run.id, "note", "Review Findings", JSON.stringify(normalizedWorkspaceReview, null, 2));
+      this.integrateWorkspaceCriticFeedback(run, normalizedWorkspaceReview);
       await this.finalizeRun(run.id);
       return;
     }
@@ -803,7 +908,8 @@ export class CodexCore extends EventEmitter {
         checkpoints: this.findArtifactContent(run.id, "Execution Checkpoints"),
         context: contextInjection,
         workspaceContext,
-        environment: buildExecutionEnvironment()
+        environment: buildExecutionEnvironment(),
+        directive
       })
     );
 
@@ -812,6 +918,19 @@ export class CodexCore extends EventEmitter {
       workspacePath,
       normalizeExecutionBlueprint(rawBlueprint)
     );
+    const alignment = this.evaluateAlignment(run, planning, blueprint, directive);
+    this.attachArtifact(run.id, "note", "Task Alignment", JSON.stringify(alignment, null, 2));
+
+    if (alignment.shouldReplan && directive.source !== "adaptive") {
+      this.pushEvent(run.id, "planner", "status", "Execution actions were weakly aligned. Replanning.");
+      await this.planExecution(run.id, {
+        reason: "Replan because proposed actions were weakly aligned with the task plan.",
+        focusTasks: alignment.remainingTasks.slice(0, 4),
+        source: "adaptive"
+      });
+      return;
+    }
+
     this.attachArtifact(run.id, "plan", "Execution Blueprint", JSON.stringify(blueprint, null, 2));
 
     const generatedFiles = await this.generateExecutionFiles(
@@ -982,8 +1101,8 @@ export class CodexCore extends EventEmitter {
     }
 
     const nextAction = actions[executedActionCount];
-    const approval = this.createApproval(
-      runId,
+    await this.enqueueApprovalOrExecute(
+      run,
       nextAction.kind === "write-batch"
         ? {
             title:
@@ -1017,12 +1136,6 @@ export class CodexCore extends EventEmitter {
             payload: JSON.stringify(nextAction)
           }
     );
-
-    run.approvalIds.push(approval.id);
-    run.status = "waiting_approval";
-    run.updatedAt = nowIso();
-    this.pushEvent(run.id, "system", "approval", `Waiting for approval: ${approval.title}`);
-    await this.persist();
   }
 
   private async executeApprovedAction(approval: ApprovalRequest): Promise<void> {
@@ -1036,6 +1149,7 @@ export class CodexCore extends EventEmitter {
     const payload = JSON.parse(approval.payload) as QueuedAction;
 
     if (payload.kind === "write-batch") {
+      await this.captureRollbackSnapshot(run, workspacePath, payload.files.map((file) => file.path));
       const writtenPaths: string[] = [];
       for (const file of payload.files) {
         file.path = this.workspace.validateRelativePath(workspacePath, file.path);
@@ -1090,6 +1204,8 @@ export class CodexCore extends EventEmitter {
 
   private async finalizeRun(runId: string): Promise<void> {
     const run = this.requireRun(runId);
+    const provider = run.providerId ? this.requireProvider(run.providerId) : undefined;
+    const model = run.model;
     const workspacePath = this.getWorkspacePathForRun(run);
 
     run.stage = "qa";
@@ -1126,7 +1242,43 @@ export class CodexCore extends EventEmitter {
       throw new Error(`Continuous QA failed: ${failedQa.command}\n${failedQa.result.combined.slice(0, 4000)}`);
     }
 
-    const contextBundle = await this.refreshProjectContext(run.projectId, "qa-complete", workspacePath);
+    const planning = this.readStructuredArtifact<PlanningPayload>(
+      run.id,
+      "Task Plan",
+      normalizePlanningPayload
+    );
+    const summary = await this.generateRunSummary(run, provider, model, workspacePath, diff, qaResults);
+    this.attachArtifact(run.id, "note", "Run Summary", JSON.stringify(summary, null, 2));
+    this.upsertRunSummary(summary);
+    this.storeHistoricalKnowledge(run, summary);
+
+    const autonomyDecision = await this.assessAutonomousContinuation(run, provider, model, planning, summary, diff);
+    this.attachArtifact(run.id, "note", "Autonomy Decision", JSON.stringify(autonomyDecision, null, 2));
+
+    if (autonomyDecision.shouldContinue && run.iterationCount < run.maxIterations) {
+      run.iterationCount += 1;
+      run.stage = "execution";
+      run.status = "running";
+      run.updatedAt = nowIso();
+      this.pushEvent(run.id, "worker", "status", `Autonomous continuation ${run.iterationCount}: ${autonomyDecision.rationale}`);
+      await this.persist();
+      await this.planExecution(run.id, {
+        reason: autonomyDecision.nextGoal || autonomyDecision.rationale,
+        focusTasks: autonomyDecision.focusTasks,
+        source: "autonomous"
+      });
+      return;
+    }
+
+    const syncSummary = await this.syncRunWorkspaceToProject(run);
+    if (syncSummary) {
+      this.attachArtifact(run.id, "note", "Workspace Sync", JSON.stringify(syncSummary, null, 2));
+    }
+
+    await this.releaseRunLease(run);
+
+    const projectWorkspacePath = this.requireProject(run.projectId).workspacePath;
+    const contextBundle = await this.refreshProjectContext(run.projectId, "qa-complete", projectWorkspacePath);
     this.attachContextArtifacts(run.id, contextBundle);
 
     run.stage = "done";
@@ -1190,6 +1342,45 @@ export class CodexCore extends EventEmitter {
     return approval;
   }
 
+  private async enqueueApprovalOrExecute(
+    run: Run,
+    input: Omit<ApprovalRequest, "id" | "runId" | "status" | "createdAt" | "resolvedAt" | "executedAt">
+  ): Promise<void> {
+    const approval = this.createApproval(run.id, input);
+    run.approvalIds.push(approval.id);
+
+    if (!this.shouldAutoApproveRun(run)) {
+      run.status = "waiting_approval";
+      run.updatedAt = nowIso();
+      this.pushEvent(run.id, "system", "approval", `Waiting for approval: ${approval.title}`);
+      await this.persist();
+      return;
+    }
+
+    approval.status = "approved";
+    approval.resolvedAt = nowIso();
+    run.status = "running";
+    run.updatedAt = nowIso();
+    this.pushEvent(run.id, "system", "approval", `Autonomous approval granted: ${approval.title}`);
+    await this.persist();
+
+    if (approval.tool === "worktree") {
+      await this.prepareWorkspace(run.id);
+      approval.executedAt = nowIso();
+      await this.persist();
+      return;
+    }
+
+    await this.executeApprovedAction(approval);
+    approval.executedAt = nowIso();
+    await this.persist();
+    await this.advanceExecutionQueue(run.id);
+  }
+
+  private shouldAutoApproveRun(run: Run): boolean {
+    return run.autonomous || this.state.settings.approvalPolicy === "trusted-workspace";
+  }
+
   private attachArtifact(runId: string, kind: Artifact["kind"], label: string, content: string): Artifact {
     const existing = this.state.artifacts.find((artifact) => artifact.runId === runId && artifact.label === label);
     if (existing) {
@@ -1240,6 +1431,22 @@ export class CodexCore extends EventEmitter {
     run.status = "error";
     run.updatedAt = nowIso();
     this.attachArtifact(run.id, "log", "Run Error", details);
+    const rollback = this.state.rollbackSnapshots.find((snapshot) => snapshot.runId === run.id);
+    if (rollback) {
+      this.attachArtifact(
+        run.id,
+        "note",
+        "Rollback Available",
+        JSON.stringify(
+          {
+            workspacePath: rollback.workspacePath,
+            files: rollback.files.map((file) => ({ path: file.path, existed: file.existed }))
+          },
+          null,
+          2
+        )
+      );
+    }
     this.pushEvent(run.id, "system", "log", message);
     await this.persist();
   }
@@ -1411,6 +1618,25 @@ export class CodexCore extends EventEmitter {
           summary: command.analysis.summary
         }))
       }));
+    const previousSummaries = this.state.runSummaries
+      .filter((summary) => summary.projectId === run.projectId && summary.runId !== run.id)
+      .sort((left, right) => Date.parse(right.updatedAt) - Date.parse(left.updatedAt))
+      .slice(0, 4)
+      .map((summary) => ({
+        overview: summary.overview,
+        whatBuilt: summary.whatBuilt.slice(0, 6),
+        remainingWork: summary.remainingWork.slice(0, 4)
+      }));
+    const historicalKnowledge = this.getRelevantHistoricalKnowledge(run.projectId, run.goal)
+      .filter((entry) => entry.sourceRunId !== run.id)
+      .map((entry) => ({
+        goal: entry.goal,
+        summary: entry.summary,
+        triggers: entry.triggers.slice(0, 8),
+        solutionPatterns: entry.solutionPatterns.slice(0, 6),
+        changedFiles: entry.changedFiles.slice(0, 10),
+        successfulCommands: entry.successfulCommands.slice(0, 6)
+      }));
 
     return JSON.stringify(
       {
@@ -1427,11 +1653,137 @@ export class CodexCore extends EventEmitter {
         incrementalUpdate: bundle.update,
         threadMemory: memory || null,
         previousRuns,
-        previousExecutionTraces: previousTraces
+        previousExecutionTraces: previousTraces,
+        previousRunSummaries: previousSummaries,
+        historicalKnowledge
       },
       null,
       2
     ).slice(0, 24_000);
+  }
+
+  private readStructuredArtifact<T>(runId: string, label: string, normalizer: (value: Partial<T>) => T): T {
+    const raw = this.findArtifactContent(runId, label);
+    if (!raw) {
+      return normalizer({});
+    }
+
+    try {
+      return normalizer(JSON.parse(raw) as Partial<T>);
+    } catch {
+      return normalizer({});
+    }
+  }
+
+  private recordContractRepair<T>(runId: string, label: string, original: T, normalized: T): void {
+    if (JSON.stringify(original) === JSON.stringify(normalized)) {
+      return;
+    }
+
+    this.attachArtifact(
+      runId,
+      "note",
+      `Contract Repair: ${label}`,
+      JSON.stringify(
+        {
+          original,
+          normalized
+        },
+        null,
+        2
+      )
+    );
+  }
+
+  private getRelevantHistoricalKnowledge(projectId: string, goal: string): HistoricalKnowledgeEntry[] {
+    const goalTerms = extractGoalTerms(goal);
+
+    return this.state.historicalKnowledge
+      .filter((entry) => entry.projectId === projectId)
+      .map((entry) => ({
+        entry,
+        score: scoreKeywordOverlap(goalTerms, [...entry.triggers, entry.goal, entry.summary].join(" "))
+      }))
+      .filter((entry) => entry.score > 0)
+      .sort((left, right) => right.score - left.score || Date.parse(right.entry.updatedAt) - Date.parse(left.entry.updatedAt))
+      .slice(0, 6)
+      .map((entry) => entry.entry);
+  }
+
+  private async buildTaskWorkspaceContext(
+    run: Run,
+    workspacePath: string,
+    bundle: ProjectContextBundle,
+    planning: PlanningPayload,
+    directive: ExecutionDirective
+  ): Promise<string> {
+    const diff = await this.safeCollectDiff(workspacePath);
+    const selectedFiles = selectRelevantFilesForGoal({
+      goal: run.goal,
+      planning,
+      directive,
+      contextUpdate: bundle.update,
+      keyFiles: bundle.context.keyFiles,
+      insights: bundle.fileInsights,
+      diff
+    });
+    const selectedContext = await this.workspace.summarizeSelectedFiles(workspacePath, selectedFiles, {
+      title: `Workspace: ${workspacePath}`,
+      includeTree: true,
+      treeLimit: 140,
+      contentLimit: 5000
+    });
+
+    return [
+      selectedContext,
+      "",
+      "Relevant diff:",
+      diff || "(no diff available)"
+    ].join("\n");
+  }
+
+  private evaluateAlignment(
+    run: Run,
+    planning: PlanningPayload,
+    blueprint: ExecutionBlueprintPayload,
+    directive: ExecutionDirective
+  ): AlignmentReport {
+    const tasks = directive.focusTasks.length > 0 ? directive.focusTasks : planning.tasks;
+    const matchedTasks = tasks.map((task) => ({
+      task,
+      files: blueprint.files
+        .filter((file) => scoreKeywordOverlap(extractGoalTerms(task), `${file.path} ${file.reason} ${file.purpose}`) > 0)
+        .map((file) => file.path),
+      commands: blueprint.commands
+        .filter((command) => scoreKeywordOverlap(extractGoalTerms(task), `${command.command} ${command.reason}`) > 0)
+        .map((command) => command.command)
+    }));
+    const alignedFiles = new Set(matchedTasks.flatMap((task) => task.files));
+    const alignedCommands = new Set(matchedTasks.flatMap((task) => task.commands));
+    const unalignedFiles = blueprint.files
+      .filter((file) => !alignedFiles.has(file.path))
+      .map((file) => file.path);
+    const unalignedCommands = blueprint.commands
+      .filter((command) => !alignedCommands.has(command.command))
+      .map((command) => command.command);
+    const remainingTasks = matchedTasks
+      .filter((task) => task.files.length === 0 && task.commands.length === 0)
+      .map((task) => task.task);
+
+    return {
+      summary:
+        remainingTasks.length === 0
+          ? `Execution actions align with ${tasks.length} planned task${tasks.length === 1 ? "" : "s"}.`
+          : `Execution actions left ${remainingTasks.length} planned task${remainingTasks.length === 1 ? "" : "s"} without direct coverage.`,
+      matchedTasks,
+      unalignedFiles,
+      unalignedCommands,
+      remainingTasks,
+      shouldReplan:
+        tasks.length > 0 &&
+        blueprint.files.length + blueprint.commands.length > 0 &&
+        remainingTasks.length === tasks.length
+    };
   }
 
   private updateThreadMemory(run: Run): ThreadMemory {
@@ -1546,6 +1898,251 @@ export class CodexCore extends EventEmitter {
     context.updatedAt = nowIso();
   }
 
+  private async generateRunSummary(
+    run: Run,
+    provider: ProviderProfile | undefined,
+    model: string | undefined,
+    workspacePath: string,
+    diff: string,
+    qaResults: QualityCommandResult[]
+  ): Promise<RunSummaryRecord> {
+    const existing = this.state.runSummaries.find((summary) => summary.runId === run.id);
+    const timestamp = nowIso();
+    const trace = this.ensureExecutionTrace(run);
+    const fallback = buildFallbackRunSummary(run, trace, qaResults);
+
+    if (!provider || !model) {
+      return {
+        id: existing?.id || createId("run_summary"),
+        runId: run.id,
+        projectId: run.projectId,
+        ...fallback,
+        createdAt: existing?.createdAt || timestamp,
+        updatedAt: timestamp
+      };
+    }
+
+    try {
+      const payload = await this.providers.generateJson<RunSummaryPayload>(
+        provider,
+        model,
+        RUN_SUMMARY_PROMPT,
+        JSON.stringify({
+          goal: run.goal,
+          workspacePath,
+          taskPlan: this.findArtifactContent(run.id, "Task Plan"),
+          executionTrace: trace,
+          diff: diff.slice(0, 16_000),
+          qaResults: qaResults.map((entry) => ({
+            command: entry.command,
+            success: entry.result.success,
+            summary: entry.analysis.summary,
+            actionableInsights: entry.analysis.actionableInsights
+          })),
+          projectContext: this.state.projectContexts.find((context) => context.projectId === run.projectId) || null
+        })
+      );
+      const normalized = normalizeRunSummaryPayload(payload, fallback);
+      return {
+        id: existing?.id || createId("run_summary"),
+        runId: run.id,
+        projectId: run.projectId,
+        ...normalized,
+        createdAt: existing?.createdAt || timestamp,
+        updatedAt: timestamp
+      };
+    } catch {
+      return {
+        id: existing?.id || createId("run_summary"),
+        runId: run.id,
+        projectId: run.projectId,
+        ...fallback,
+        createdAt: existing?.createdAt || timestamp,
+        updatedAt: timestamp
+      };
+    }
+  }
+
+  private upsertRunSummary(summary: RunSummaryRecord): void {
+    this.state.runSummaries = [
+      summary,
+      ...this.state.runSummaries.filter((entry) => entry.runId !== summary.runId)
+    ].slice(0, 400);
+  }
+
+  private storeHistoricalKnowledge(run: Run, summary: RunSummaryRecord): void {
+    const trace = this.ensureExecutionTrace(run);
+    const timestamp = nowIso();
+    const existing = this.state.historicalKnowledge.find((entry) => entry.sourceRunId === run.id);
+    const entry: HistoricalKnowledgeEntry = {
+      id: existing?.id || createId("knowledge"),
+      projectId: run.projectId,
+      sourceRunId: run.id,
+      goal: run.goal,
+      summary: summary.overview,
+      triggers: extractGoalTerms(run.goal).slice(0, 12),
+      solutionPatterns: [...summary.whatBuilt, ...summary.howItWorks].slice(0, 12),
+      changedFiles: trace.changedFiles.slice(-20),
+      successfulCommands: trace.commands.filter((command) => command.success).map((command) => command.command).slice(-12),
+      createdAt: existing?.createdAt || timestamp,
+      updatedAt: timestamp
+    };
+
+    this.state.historicalKnowledge = [
+      entry,
+      ...this.state.historicalKnowledge.filter((knowledge) => knowledge.sourceRunId !== run.id)
+    ].slice(0, 400);
+  }
+
+  private async assessAutonomousContinuation(
+    run: Run,
+    provider: ProviderProfile | undefined,
+    model: string | undefined,
+    planning: PlanningPayload,
+    summary: RunSummaryRecord,
+    diff: string
+  ): Promise<AutonomyDecisionPayload> {
+    const fallback = buildFallbackAutonomyDecision(run, planning, summary);
+
+    if (!provider || !model || run.iterationCount >= run.maxIterations) {
+      return fallback;
+    }
+
+    try {
+      const payload = await this.providers.generateJson<AutonomyDecisionPayload>(
+        provider,
+        model,
+        AUTONOMY_CHECK_PROMPT,
+        JSON.stringify({
+          goal: run.goal,
+          iterationCount: run.iterationCount,
+          maxIterations: run.maxIterations,
+          taskPlan: planning,
+          executionTrace: this.ensureExecutionTrace(run),
+          runSummary: summary,
+          diff: diff.slice(0, 12_000)
+        })
+      );
+      return normalizeAutonomyDecisionPayload(payload, fallback);
+    } catch {
+      return fallback;
+    }
+  }
+
+  private async syncRunWorkspaceToProject(
+    run: Run
+  ): Promise<{ mode: "direct" | "worktree"; syncedFiles: string[]; deletedFiles: string[] } | null> {
+    const lease = run.leaseId ? this.state.leases.find((entry) => entry.id === run.leaseId) : undefined;
+    if (!lease || lease.mode !== "worktree") {
+      return null;
+    }
+
+    const project = this.requireProject(run.projectId);
+    const changed = await this.worktrees.listChangedFiles(lease.worktreePath);
+    const syncableFiles = changed.changed.filter((file) => shouldSyncBackPath(file));
+    const syncedFiles: string[] = [];
+
+    if (syncableFiles.length > 0) {
+      await this.captureRollbackSnapshot(run, project.workspacePath, syncableFiles);
+    }
+
+    for (const relativePath of syncableFiles) {
+      const content = await this.workspace.readWorkspaceFileIfExists(lease.worktreePath, relativePath);
+      if (content === null) {
+        continue;
+      }
+
+      await this.workspace.writeWorkspaceFile(project.workspacePath, relativePath, content);
+      syncedFiles.push(relativePath);
+    }
+
+    if (syncedFiles.length > 0) {
+      this.recordTraceFiles(run, syncedFiles);
+    }
+
+    return {
+      mode: lease.mode,
+      syncedFiles,
+      deletedFiles: changed.deleted.filter((file) => shouldSyncBackPath(file))
+    };
+  }
+
+  private async releaseRunLease(run: Run): Promise<void> {
+    if (!run.leaseId) {
+      return;
+    }
+
+    const lease = this.state.leases.find((entry) => entry.id === run.leaseId);
+    if (!lease || lease.status === "released") {
+      return;
+    }
+
+    try {
+      const project = this.requireProject(run.projectId);
+      await this.worktrees.releaseLease(project, lease);
+      lease.status = "released";
+    } catch (error) {
+      this.attachArtifact(
+        run.id,
+        "log",
+        "Lease Release Warning",
+        error instanceof Error ? error.message : "Unable to release workspace lease."
+      );
+    }
+  }
+
+  private async captureRollbackSnapshot(run: Run, workspacePath: string, files: string[]): Promise<void> {
+    if (files.length === 0) {
+      return;
+    }
+
+    const timestamp = nowIso();
+    const existing = this.state.rollbackSnapshots.find((snapshot) => snapshot.runId === run.id);
+    const snapshot: RollbackSnapshot = existing || {
+      id: createId("rollback"),
+      runId: run.id,
+      projectId: run.projectId,
+      workspacePath,
+      files: [],
+      createdAt: timestamp,
+      updatedAt: timestamp
+    };
+    const knownPaths = new Set(snapshot.files.map((file) => file.path));
+
+    for (const relativePath of files) {
+      if (knownPaths.has(relativePath)) {
+        continue;
+      }
+
+      const existingContent = await this.workspace.readWorkspaceFileIfExists(workspacePath, relativePath);
+      snapshot.files.push({
+        path: relativePath,
+        existed: existingContent !== null,
+        content: existingContent
+      });
+      knownPaths.add(relativePath);
+    }
+
+    snapshot.updatedAt = timestamp;
+    this.state.rollbackSnapshots = [
+      snapshot,
+      ...this.state.rollbackSnapshots.filter((entry) => entry.runId !== run.id)
+    ].slice(0, 120);
+    this.attachArtifact(
+      run.id,
+      "note",
+      "Rollback Snapshot",
+      JSON.stringify(
+        {
+          workspacePath,
+          files: snapshot.files.map((file) => ({ path: file.path, existed: file.existed }))
+        },
+        null,
+        2
+      )
+    );
+  }
+
   private async runContinuousQa(run: Run, workspacePath: string): Promise<QualityCommandResult[]> {
     const commands = await this.workspace.detectQualityCommands(workspacePath);
     const results: QualityCommandResult[] = [];
@@ -1640,9 +2237,24 @@ export class CodexCore extends EventEmitter {
     this.pushEvent(run.id, "worker", "status", `Diagnosing failure and preparing self-heal attempt ${attempt}.`);
 
     try {
-      const workspaceContext = await this.workspace.summarizeWorkspace(workspacePath);
       const contextBundle = await this.refreshProjectContext(run.projectId, `self-heal-${attempt}`, workspacePath);
       const contextInjection = this.buildContextInjection(run, contextBundle);
+      const planning = this.readStructuredArtifact<PlanningPayload>(
+        run.id,
+        "Task Plan",
+        normalizePlanningPayload
+      );
+      const workspaceContext = await this.buildTaskWorkspaceContext(
+        run,
+        workspacePath,
+        contextBundle,
+        planning,
+        {
+          reason: `Self-heal failed command ${failedCommand.command}.`,
+          focusTasks: [failedCommand.reason, analysis.summary],
+          source: "adaptive"
+        }
+      );
       const rawBlueprint = await this.providers.generateJson<ExecutionBlueprintPayload>(
         provider,
         model,
@@ -1864,6 +2476,15 @@ export class CodexCore extends EventEmitter {
     const nextThreadMemories = this.state.threadMemories.filter(
       (memory) => validProjectIds.has(memory.projectId) && validThreadIds.has(memory.threadId)
     );
+    const nextRunSummaries = this.state.runSummaries.filter(
+      (summary) => validProjectIds.has(summary.projectId) && validRunIds.has(summary.runId)
+    );
+    const nextHistoricalKnowledge = this.state.historicalKnowledge.filter(
+      (entry) => validProjectIds.has(entry.projectId) && validRunIds.has(entry.sourceRunId)
+    );
+    const nextRollbackSnapshots = this.state.rollbackSnapshots.filter(
+      (snapshot) => validProjectIds.has(snapshot.projectId) && validRunIds.has(snapshot.runId)
+    );
 
     if (nextProjectContexts.length !== this.state.projectContexts.length) {
       this.state.projectContexts = nextProjectContexts;
@@ -1887,6 +2508,21 @@ export class CodexCore extends EventEmitter {
 
     if (nextThreadMemories.length !== this.state.threadMemories.length) {
       this.state.threadMemories = nextThreadMemories;
+      dirty = true;
+    }
+
+    if (nextRunSummaries.length !== this.state.runSummaries.length) {
+      this.state.runSummaries = nextRunSummaries;
+      dirty = true;
+    }
+
+    if (nextHistoricalKnowledge.length !== this.state.historicalKnowledge.length) {
+      this.state.historicalKnowledge = nextHistoricalKnowledge;
+      dirty = true;
+    }
+
+    if (nextRollbackSnapshots.length !== this.state.rollbackSnapshots.length) {
+      this.state.rollbackSnapshots = nextRollbackSnapshots;
       dirty = true;
     }
 
@@ -2482,6 +3118,286 @@ function formatCommandArtifact(reason: string, result: CommandResult, analysis: 
     result.combined || "(no output)"
   ].join("\n");
 }
+
+function normalizeSpecPayload(payload: Partial<SpecPayload>, goal: string): SpecPayload {
+  const summary =
+    typeof payload.summary === "string" && payload.summary.trim()
+      ? payload.summary.trim()
+      : summarizeIntent(goal);
+
+  return {
+    summary,
+    goals: normalizeStringArray(payload.goals, [goal]),
+    constraints: normalizeStringArray(payload.constraints),
+    acceptanceCriteria: normalizeStringArray(payload.acceptanceCriteria, [
+      "Produce working project changes aligned with the goal.",
+      "Keep edits inside the workspace.",
+      "Leave runnable validation steps when possible."
+    ])
+  };
+}
+
+function normalizeArchitecturePayload(payload: Partial<ArchitecturePayload>): ArchitecturePayload {
+  return {
+    components: normalizeStringArray(payload.components),
+    dataFlow: normalizeStringArray(payload.dataFlow),
+    risks: normalizeStringArray(payload.risks),
+    rollout: normalizeStringArray(payload.rollout)
+  };
+}
+
+function normalizePlanningPayload(
+  payload: Partial<PlanningPayload>,
+  architecture?: ArchitecturePayload
+): PlanningPayload {
+  const fallbackTasks = architecture?.components?.map((component) => `Implement ${component}.`) || [];
+
+  return {
+    tasks: normalizeStringArray(payload.tasks, fallbackTasks),
+    milestones: normalizeStringArray(payload.milestones),
+    validation: normalizeStringArray(payload.validation, architecture?.risks || [])
+  };
+}
+
+function normalizeReviewPayload(payload: Partial<ReviewPayload>): ReviewPayload {
+  return {
+    approvals: normalizeStringArray(payload.approvals),
+    testFocus: normalizeStringArray(payload.testFocus),
+    cautions: normalizeStringArray(payload.cautions)
+  };
+}
+
+function normalizeWorkspaceReviewPayload(payload: Partial<WorkspaceReviewPayload>): WorkspaceReviewPayload {
+  const findings = Array.isArray(payload.findings)
+    ? payload.findings
+        .filter(
+          (finding) =>
+            finding &&
+            typeof finding.file === "string" &&
+            typeof finding.issue === "string" &&
+            typeof finding.recommendation === "string"
+        )
+        .map((finding) => ({
+          severity:
+            finding.severity === "high" || finding.severity === "medium" || finding.severity === "low"
+              ? finding.severity
+              : "medium",
+          file: finding.file.trim() || "general",
+          issue: finding.issue.trim(),
+          recommendation: finding.recommendation.trim()
+        }))
+        .filter((finding) => finding.issue && finding.recommendation)
+    : [];
+
+  return {
+    summary: typeof payload.summary === "string" ? payload.summary.trim() : "",
+    findings,
+    nextSteps: normalizeStringArray(payload.nextSteps)
+  };
+}
+
+function normalizeRunSummaryPayload(
+  payload: Partial<RunSummaryPayload>,
+  fallback: Omit<RunSummaryRecord, "id" | "runId" | "projectId" | "createdAt" | "updatedAt">
+): Omit<RunSummaryRecord, "id" | "runId" | "projectId" | "createdAt" | "updatedAt"> {
+  return {
+    overview:
+      typeof payload.overview === "string" && payload.overview.trim()
+        ? payload.overview.trim()
+        : fallback.overview,
+    whatBuilt: normalizeStringArray(payload.whatBuilt, fallback.whatBuilt),
+    howItWorks: normalizeStringArray(payload.howItWorks, fallback.howItWorks),
+    runInstructions: normalizeStringArray(payload.runInstructions, fallback.runInstructions),
+    testInstructions: normalizeStringArray(payload.testInstructions, fallback.testInstructions),
+    remainingWork: normalizeStringArray(payload.remainingWork, fallback.remainingWork)
+  };
+}
+
+function normalizeAutonomyDecisionPayload(
+  payload: Partial<AutonomyDecisionPayload>,
+  fallback: AutonomyDecisionPayload
+): AutonomyDecisionPayload {
+  return {
+    shouldContinue: typeof payload.shouldContinue === "boolean" ? payload.shouldContinue : fallback.shouldContinue,
+    rationale:
+      typeof payload.rationale === "string" && payload.rationale.trim()
+        ? payload.rationale.trim()
+        : fallback.rationale,
+    nextGoal:
+      typeof payload.nextGoal === "string" && payload.nextGoal.trim()
+        ? payload.nextGoal.trim()
+        : fallback.nextGoal,
+    focusTasks: normalizeStringArray(payload.focusTasks, fallback.focusTasks)
+  };
+}
+
+function normalizeStringArray(value: unknown, fallback: string[] = []): string[] {
+  const normalized = Array.isArray(value)
+    ? value
+        .filter((entry): entry is string => typeof entry === "string")
+        .map((entry) => entry.trim())
+        .filter(Boolean)
+    : [];
+
+  return normalized.length > 0 ? normalized.slice(0, 24) : fallback.slice(0, 24);
+}
+
+function buildFallbackRunSummary(
+  run: Run,
+  trace: ExecutionTrace,
+  qaResults: QualityCommandResult[]
+): Omit<RunSummaryRecord, "id" | "runId" | "projectId" | "createdAt" | "updatedAt"> {
+  const successfulCommands = trace.commands.filter((command) => command.success).map((command) => command.command);
+  return {
+    overview: `Completed ${run.goal} with ${trace.changedFiles.length} changed file${trace.changedFiles.length === 1 ? "" : "s"}.`,
+    whatBuilt:
+      trace.changedFiles.length > 0
+        ? trace.changedFiles.slice(-10).map((file) => `Updated ${file}.`)
+        : ["No file changes were recorded."],
+    howItWorks:
+      successfulCommands.length > 0
+        ? successfulCommands.slice(-6).map((command) => `Validated with ${command}.`)
+        : ["Behavior is based on the changed files recorded in the execution trace."],
+    runInstructions: successfulCommands.length > 0 ? successfulCommands.slice(-3) : ["Inspect the updated workspace files."],
+    testInstructions:
+      qaResults.length > 0
+        ? qaResults.map((entry) => entry.command)
+        : ["Run the workspace test or build commands appropriate for this project."],
+    remainingWork: trace.changedFiles.length === 0 ? ["No meaningful file changes were recorded yet."] : []
+  };
+}
+
+function buildFallbackAutonomyDecision(
+  run: Run,
+  planning: PlanningPayload,
+  summary: RunSummaryRecord
+): AutonomyDecisionPayload {
+  const remainingTasks = planning.tasks.filter(
+    (task) => scoreKeywordOverlap(extractGoalTerms(task), summary.overview) === 0 && !summary.remainingWork.includes(task)
+  );
+
+  if (run.iterationCount >= run.maxIterations || (remainingTasks.length === 0 && summary.remainingWork.length === 0)) {
+    return {
+      shouldContinue: false,
+      rationale: summary.remainingWork.length > 0
+        ? "Autonomous continuation stopped because the maximum iteration count was reached."
+        : "No clear remaining work was detected after this pass.",
+      nextGoal: "",
+      focusTasks: []
+    };
+  }
+
+  return {
+    shouldContinue: true,
+    rationale: "Planned work still appears incomplete after the latest pass.",
+    nextGoal: summary.remainingWork[0] || remainingTasks[0],
+    focusTasks: [...summary.remainingWork, ...remainingTasks].slice(0, 4)
+  };
+}
+
+function extractGoalTerms(value: string): string[] {
+  return Array.from(
+    new Set(
+      value
+        .toLowerCase()
+        .replace(/[^a-z0-9\s/._-]/g, " ")
+        .split(/\s+/)
+        .map((term) => term.trim())
+        .filter((term) => term.length >= 3 && !STOP_WORDS.has(term))
+    )
+  );
+}
+
+function scoreKeywordOverlap(terms: string[], haystack: string): number {
+  if (terms.length === 0) {
+    return 0;
+  }
+
+  const normalizedHaystack = haystack.toLowerCase();
+  return terms.reduce((score, term) => score + (normalizedHaystack.includes(term) ? 1 : 0), 0);
+}
+
+function selectRelevantFilesForGoal({
+  contextUpdate,
+  diff,
+  directive,
+  goal,
+  insights,
+  keyFiles,
+  planning
+}: {
+  goal: string;
+  planning: PlanningPayload;
+  directive: ExecutionDirective;
+  contextUpdate: ContextUpdateRecord;
+  keyFiles: string[];
+  insights: FileInsight[];
+  diff: string;
+}): string[] {
+  const focusTerms = extractGoalTerms(
+    [goal, ...planning.tasks, ...directive.focusTasks, ...planning.validation].join(" ")
+  );
+  const diffTerms = new Set(parseDiffPaths(diff));
+  const changedPaths = new Set(contextUpdate.changedFiles);
+  const scored = [...insights]
+    .map((insight) => {
+      let score = 0;
+      if (changedPaths.has(insight.path)) score += 80;
+      if (diffTerms.has(insight.path)) score += 80;
+      if (keyFiles.includes(insight.path)) score += 45;
+      if (insight.isEntryPoint) score += 40;
+      if (insight.isCoreModule) score += 35;
+      if (insight.role === "config") score += 25;
+      if (insight.role === "test") score += 10;
+      score += scoreKeywordOverlap(
+        focusTerms,
+        `${insight.path} ${insight.purpose} ${insight.imports.join(" ")} ${insight.exports.join(" ")}`
+      ) * 12;
+      return { path: insight.path, score };
+    })
+    .filter((entry) => entry.score > 0)
+    .sort((left, right) => right.score - left.score || left.path.localeCompare(right.path))
+    .slice(0, 14)
+    .map((entry) => entry.path);
+
+  return scored.length > 0 ? scored : keyFiles.slice(0, 10);
+}
+
+function parseDiffPaths(diff: string): string[] {
+  return Array.from(
+    new Set(
+      Array.from(diff.matchAll(/(?:\+\+\+\sb\/|---\sa\/)([^\r\n]+)/g))
+        .map((match) => match[1]?.trim())
+        .filter((entry) => entry && entry !== "/dev/null")
+    )
+  );
+}
+
+function shouldSyncBackPath(relativePath: string): boolean {
+  return !/^(dist|build|coverage|node_modules|\.next|\.turbo|\.cache|target|vendor)\//i.test(relativePath);
+}
+
+const STOP_WORDS = new Set([
+  "the",
+  "and",
+  "for",
+  "with",
+  "that",
+  "this",
+  "from",
+  "into",
+  "your",
+  "will",
+  "have",
+  "should",
+  "make",
+  "build",
+  "create",
+  "update",
+  "modify",
+  "project",
+  "files"
+]);
 
 function normalizeExecutionBlueprint(payload: Partial<ExecutionBlueprintPayload>): ExecutionBlueprintPayload {
   return {

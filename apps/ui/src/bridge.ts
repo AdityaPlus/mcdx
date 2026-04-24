@@ -100,7 +100,10 @@ function createMockApi(): DesktopApi {
     fileInsights: [],
     contextUpdates: [],
     executionTraces: [],
-    threadMemories: []
+    threadMemories: [],
+    runSummaries: [],
+    historicalKnowledge: [],
+    rollbackSnapshots: []
   };
 
   const snapshotListeners = new Set<(value: Snapshot) => void>();
@@ -182,6 +185,9 @@ function createMockApi(): DesktopApi {
         model: input.model || snapshot.settings.defaultModel,
         approvalIds: [],
         artifactIds: [],
+        autonomous: true,
+        iterationCount: 0,
+        maxIterations: 3,
         createdAt: now(),
         updatedAt: now()
       };
@@ -214,6 +220,9 @@ function createMockApi(): DesktopApi {
         model: previousRun.model || snapshot.settings.defaultModel,
         approvalIds: [],
         artifactIds: [],
+        autonomous: true,
+        iterationCount: 0,
+        maxIterations: 3,
         createdAt: now(),
         updatedAt: now()
       };
@@ -309,7 +318,10 @@ function createUnavailableApi(): DesktopApi {
     fileInsights: [],
     contextUpdates: [],
     executionTraces: [],
-    threadMemories: []
+    threadMemories: [],
+    runSummaries: [],
+    historicalKnowledge: [],
+    rollbackSnapshots: []
   };
 
   return {

@@ -61,6 +61,44 @@ export class WorkspaceService {
     return parts.join("\n");
   }
 
+  async summarizeSelectedFiles(
+    workspacePath: string,
+    files: string[],
+    options?: {
+      title?: string;
+      includeTree?: boolean;
+      treeLimit?: number;
+      contentLimit?: number;
+    }
+  ): Promise<string> {
+    const normalizedFiles = Array.from(
+      new Set(files.map((file) => normalizeRelativePath(file)).filter(Boolean))
+    );
+    const contentLimit = options?.contentLimit ?? 6000;
+    const includeTree = options?.includeTree ?? true;
+    const treeLimit = options?.treeLimit ?? 160;
+    const allFiles = includeTree ? await this.listFiles(workspacePath, Math.max(treeLimit, normalizedFiles.length)) : [];
+    const parts = [
+      options?.title || `Workspace: ${workspacePath}`,
+      "",
+      includeTree ? "Relevant file tree:" : "",
+      includeTree && allFiles.length === 0 ? "- (workspace is currently empty)" : "",
+      ...(includeTree ? allFiles.slice(0, treeLimit).map((file) => `- ${file}`) : []),
+      includeTree && allFiles.length > treeLimit ? `- ... ${allFiles.length - treeLimit} more files omitted` : ""
+    ].filter(Boolean);
+
+    for (const file of normalizedFiles) {
+      const content = await this.readWorkspaceFileIfExists(workspacePath, file);
+      parts.push(
+        "",
+        `File: ${file}`,
+        content === null ? "[Unable to read text content]" : ["```", content.slice(0, contentLimit), "```"].join("\n")
+      );
+    }
+
+    return parts.join("\n");
+  }
+
   async listWorkspaceFiles(workspacePath: string, maxFiles = 600): Promise<string[]> {
     return this.listFiles(workspacePath, maxFiles);
   }

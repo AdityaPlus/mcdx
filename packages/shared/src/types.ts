@@ -143,6 +143,9 @@ export interface Run {
   approvalIds: string[];
   artifactIds: string[];
   leaseId?: string;
+  autonomous: boolean;
+  iterationCount: number;
+  maxIterations: number;
   createdAt: string;
   updatedAt: string;
 }
@@ -237,6 +240,50 @@ export interface ThreadMemory {
   updatedAt: string;
 }
 
+export interface RunSummaryRecord {
+  id: string;
+  runId: string;
+  projectId: string;
+  overview: string;
+  whatBuilt: string[];
+  howItWorks: string[];
+  runInstructions: string[];
+  testInstructions: string[];
+  remainingWork: string[];
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface HistoricalKnowledgeEntry {
+  id: string;
+  projectId: string;
+  sourceRunId: string;
+  goal: string;
+  summary: string;
+  triggers: string[];
+  solutionPatterns: string[];
+  changedFiles: string[];
+  successfulCommands: string[];
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface RollbackSnapshotFile {
+  path: string;
+  existed: boolean;
+  content: string | null;
+}
+
+export interface RollbackSnapshot {
+  id: string;
+  runId: string;
+  projectId: string;
+  workspacePath: string;
+  files: RollbackSnapshotFile[];
+  createdAt: string;
+  updatedAt: string;
+}
+
 export interface AppSettings {
   dataDir: string;
   pythonPath?: string;
@@ -263,6 +310,9 @@ export interface AppState {
   contextUpdates: ContextUpdateRecord[];
   executionTraces: ExecutionTrace[];
   threadMemories: ThreadMemory[];
+  runSummaries: RunSummaryRecord[];
+  historicalKnowledge: HistoricalKnowledgeEntry[];
+  rollbackSnapshots: RollbackSnapshot[];
   settings: AppSettings;
 }
 
@@ -281,6 +331,9 @@ export interface Snapshot {
   contextUpdates: ContextUpdateRecord[];
   executionTraces: ExecutionTrace[];
   threadMemories: ThreadMemory[];
+  runSummaries: RunSummaryRecord[];
+  historicalKnowledge: HistoricalKnowledgeEntry[];
+  rollbackSnapshots: RollbackSnapshot[];
   settings: AppSettings;
 }
 

@@ -91,6 +91,49 @@ export class WorktreeManager {
       diff || "(no diff output)"
     ].join("\n");
   }
+
+  async listChangedFiles(
+    workspacePath: string
+  ): Promise<{ changed: string[]; deleted: string[]; status: string }> {
+    const isGitRepo = await this.isGitWorkspace(workspacePath);
+
+    if (!isGitRepo) {
+      return {
+        changed: [],
+        deleted: [],
+        status: ""
+      };
+    }
+
+    const status = await execGit(workspacePath, ["status", "--porcelain"]);
+    const changed: string[] = [];
+    const deleted: string[] = [];
+
+    for (const rawLine of status.split(/\r?\n/).map((line) => line.trim()).filter(Boolean)) {
+      const filePath = rawLine
+        .slice(3)
+        .trim()
+        .split(" -> ")
+        .at(-1)
+        ?.replaceAll("\\", "/") || "";
+      const code = rawLine.slice(0, 2);
+
+      if (code.includes("D")) {
+        deleted.push(filePath);
+        continue;
+      }
+
+      if (filePath) {
+        changed.push(filePath);
+      }
+    }
+
+    return {
+      changed: Array.from(new Set(changed)).sort((left, right) => left.localeCompare(right)),
+      deleted: Array.from(new Set(deleted)).sort((left, right) => left.localeCompare(right)),
+      status
+    };
+  }
 }
 
 async function execGit(cwd: string, args: string[]): Promise<string> {
