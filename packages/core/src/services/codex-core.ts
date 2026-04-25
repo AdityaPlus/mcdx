@@ -421,11 +421,12 @@ export class CodexCore extends EventEmitter {
     this.ensureExecutionTrace(run);
     this.updateThreadMemory(run);
 
-    this.pushDetailedEvent(run.id, "user", "goal", "New request received.", [
-      `Goal: ${run.goal}`,
-      `Mode: ${run.mode}`,
-      `Autonomous execution: ${run.autonomous ? "enabled" : "disabled"}`
-    ]);
+    // this.pushDetailedEvent(run.id, "user", "goal", "New request received.", [
+    //   `Goal: ${run.goal}`,
+    //   `Mode: ${run.mode}`,
+    //   `Autonomous execution: ${run.autonomous ? "enabled" : "disabled"}`
+    // ]);
+    this.pushDetailedEvent(run.id, "user", "goal", "", [run.goal]);
     await this.persist();
 
     void this.startRun(run.id);

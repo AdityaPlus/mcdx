@@ -83,7 +83,6 @@ const suggestionCards: Array<{
 
 export default function App() {
   const [snapshot, setSnapshot] = useState<Snapshot>(emptySnapshot);
-  // const [events, setEvents] = useState<RunEvent[]>([]);
   const [selectedProjectId, setSelectedProjectId] = useState("");
   const [selectedThreadId, setSelectedThreadId] = useState("");
   const [projectName, setProjectName] = useState("");
@@ -252,7 +251,6 @@ export default function App() {
     .slice()
     .sort((left, right) => Date.parse(right.updatedAt) - Date.parse(left.updatedAt));
 
-  // const runIdSet = new Set(runs.map((run) => run.id));
   const runIdSet = useMemo(() => {
     return new Set(runs.map((run) => run.id));
   }, [runs]);
@@ -269,17 +267,6 @@ export default function App() {
     )
     .slice()
     .sort((left, right) => Date.parse(right.createdAt) - Date.parse(left.createdAt));
-  // const timelineEvents = events
-  //   .filter((event) => (runIdSet.size > 0 ? runIdSet.has(event.runId) : true))
-  //   .slice()
-  //   .sort((left, right) => Date.parse(left.timestamp) - Date.parse(right.timestamp));
-
-  // const timelineEvents = useMemo(() => {
-  //   return events
-  //     .filter((e) => runIdSet.size === 0 || runIdSet.has(e.runId))
-  //     .slice()
-  //     .sort((a, b) => new Date(a.timestamp).getTime() - new Date(b.timestamp).getTime());
-  // }, [events, runIdSet]);
 
   const timelineEvents = useMemo(() => {
     if (!selectedProjectId) return [];
@@ -368,31 +355,6 @@ export default function App() {
     }
   }, [selectedProviderId]);
 
-  // useEffect(() => {
-  //   if (!selectedProjectId || !selectedThreadId) return;
-  //   // const runs = snapshot.runs
-  //   runs.filter((run) => run.threadId === selectedThreadId)
-  //     .slice().sort((left, right) => Date.parse(right.updatedAt) - Date.parse(left.updatedAt));
-
-  //   const eventsToSet: RunEvent[] = runs.flatMap((run) => {
-  //     const runEvents = snapshot.events.filter((event) => event.runId === run.id);
-  //     //   .sort((a, b) => new Date(a.timestamp).getTime() - new Date(b.timestamp).getTime());
-
-  //     return runEvents;//.slice(-120);
-  //   }
-  //   );
-
-  //   const sortedEvents = eventsToSet
-  //     .slice()
-  //     .sort(
-  //       (a, b) =>
-  //         new Date(a.timestamp).getTime() - new Date(b.timestamp).getTime()
-  //     )
-  //     .slice(0, 120);
-
-  //   console.log("Setting events: ", sortedEvents);
-  //   setEvents(sortedEvents);
-  // }, [selectedProjectId, selectedThreadId]);
 
   async function handleBrowseWorkspace() {
     try {
@@ -535,7 +497,6 @@ export default function App() {
       return updatedThread;
     }
 
-    // const inferredTitle = threadTitle.trim() || inferThreadTitleFromGoal(goal);
     const inferredTitle = inferThreadTitleFromGoal(goal);
     const thread = await desktopApi.createThread({
       projectId,
@@ -764,7 +725,7 @@ export default function App() {
     <div className="app-shell">
       <aside className="sidebar">
         <div className="brand-bar">
-          <button className="brand-mark" /*onClick={handleNewThreadShortcut} aria-label="Start a new task"*/>
+          <button className="brand-mark">
             <CodexMarkIcon />
           </button>
           <div className="brand-copy">
@@ -772,27 +733,6 @@ export default function App() {
             <span>{selectedProvider?.label || "Choose provider"}</span>
           </div>
         </div>
-
-        {/* <nav className="sidebar-nav">
-          <button className="nav-link nav-link-primary" onClick={handleNewThreadShortcut}>
-            <PlusIcon />
-            <span>New task</span>
-          </button>
-          <button
-            className={`nav-link ${activePanel === "workspace" ? "nav-link-active" : ""}`}
-            onClick={() => setActivePanel("workspace")}
-          >
-            <FolderIcon />
-            <span>Workspace</span>
-          </button>
-          <button
-            className={`nav-link ${activePanel === "providers" ? "nav-link-active" : ""}`}
-            onClick={() => setActivePanel("providers")}
-          >
-            <SparklesIcon />
-            <span>Providers</span>
-          </button>
-        </nav> */}
 
         <section className="sidebar-section">
           <div className="section-head">
@@ -835,17 +775,6 @@ export default function App() {
                       <TrashIcon />
                     </button>
                   </button>
-                  {/* <button
-                    className="project-delete-button"
-                    onClick={(event) => {
-                      event.stopPropagation();
-                      void handleDeleteProject(project);
-                    }}
-                    aria-label={`Delete ${project.name}`}
-                    title={`Delete ${project.name}`}
-                  >
-                    <TrashIcon />
-                  </button> */}
                 </div>
               </div>
             ))}
@@ -971,40 +900,12 @@ export default function App() {
             </div>
           ) : (
             <div className="conversation-stage" style={{ width: "100%" }}>
-              {/* {latestRun ? (
-                <article className="run-spotlight">
-                  <div className="run-spotlight-head">
-                    <div>
-                      <span className={`status-chip status-chip-${latestRun.status}`}>{latestRun.status}</span>
-                      <strong>{latestRun.goal}</strong>
-                    </div>
-                    <span className="run-time">{formatClock(latestRun.updatedAt)}</span>
-                  </div>
-                  <div className="run-spotlight-meta">
-                    <span>{humanizeMode(latestRun.mode)}</span>
-                    <span>{humanizeStage(latestRun.stage)}</span>
-                    <span>{latestRun.model || "No model selected"}</span>
-                    {latestRun.status === "error" || latestRun.status === "cancelled" ? (
-                      <button className="text-button" onClick={() => handleRetryRun(latestRun.id)}>
-                        Retry
-                      </button>
-                    ) : null}
-                  </div>
-                </article>
-              ) : null} */}
-
-              {/* {timelineEvents.length === 0 && runs.length === 0 ? (
-                <div className="stage-empty-hint">
-                  No run activity yet. Use the composer below to start building in this thread.
-                </div>
-              ) : null} */}
-
               <div className="event-feed">
-                {visibleTimelineEvents.length < timelineEvents.length ? (
+                {/* {visibleTimelineEvents.length < timelineEvents.length ? (
                   <div className="event-load-indicator">
                     Scroll up to load older messages
                   </div>
-                ) : null}
+                ) : null} */}
                 {visibleTimelineEvents.map((event) => (
                   <article key={event.id} className={`event-card event-card-${event.source}`}>
                     {/*<header>
@@ -1019,31 +920,22 @@ export default function App() {
                     {event.message}
                   </article>
                 ))}
+                {hasActiveRun ? (
+                  <article className="event-card event-card-assistant loading">
+                    <div className="typing-indicator">
+                      <span />
+                      <span />
+                      <span />
+                    </div>
+                  </article>
+                ) : null}
               </div>
-
-              {/* {runs.length > 0 ? (
-                <div className="run-history">
-                  <div className="section-head section-head-inline">
-                    <span>Recent runs</span>
-                    <span>{runs.length}</span>
-                  </div>
-                  <div className="run-history-grid">
-                    {runs.slice(0, 6).map((run) => (
-                      <RunSummaryCard key={run.id} run={run} />
-                    ))}
-                  </div>
-                </div>
-              ) : null} */}
             </div>
           )}
         </div>
 
-        {/* {hasUnreadEvents ? ( */}
         {timelineEvents.length > 0 && !isEventFeedNearBottom ? (
           <div className="new-messages-wrap">
-            {/* <button className="new-messages-button" onClick={jumpToLatestEvents}>
-            <DownArrowIcon />
-          </button> */}
             <button className="mini-icon-button" onClick={jumpToLatestEvents} aria-label="New Messages">
               <DownArrowIcon />
             </button>
@@ -1051,39 +943,6 @@ export default function App() {
         ) : null}
 
         <div className="composer-dock">
-          {/* {!hasStageContent ? (
-            <div className="suggestion-grid">
-              {suggestionCards.map((card) => (
-                <button
-                  key={card.title}
-                  className="suggestion-card"
-                  onClick={() => applySuggestion(card.goal, card.mode)}
-                >
-                  <span className="suggestion-icon">{renderSuggestionIcon(card.icon)}</span>
-                  <strong>{card.title}</strong>
-                  <p>{card.body}</p>
-                </button>
-              ))}
-            </div>
-          ) : null} */}
-
-          {/* {selectedProject ? (
-            <div className="project-action-strip">
-              <button onClick={() => applySuggestion("Install dependencies if needed, then run the project test suite and fix any failures.", "code")}>
-                Run tests
-              </button>
-              <button onClick={() => applySuggestion("Build the project for production, capture any errors, and fix build failures.", "code")}>
-                Build
-              </button>
-              <button onClick={() => applySuggestion("Inspect this workspace and summarize the architecture, available scripts, and recommended next steps.", "ask")}>
-                Inspect
-              </button>
-              <button onClick={() => applySuggestion("Review the latest workspace changes for bugs, regressions, missing tests, and risky commands.", "review")}>
-                Review
-              </button>
-            </div>
-          ) : null} */}
-
           <div className="stage-scroll" style={{ maxHeight: 200, padding: 6 }}>
             <div className="drawer-list">
               {approvals.map((approval) => (
@@ -1125,26 +984,8 @@ export default function App() {
               style={{ resize: "none" }}
             />
 
-            {/* {discoveredModels.length > 0 ? (
-              <div className="composer-model-row">
-                {discoveredModels.slice(0, 8).map((model) => (
-                  <button
-                    key={model}
-                    className={`model-chip ${effectiveModel === model ? "model-chip-active" : ""}`}
-                    onClick={() => setSelectedModel(model)}
-                  >
-                    {model}
-                  </button>
-                ))}
-              </div>
-            ) : null} */}
-
             <div className="composer-toolbar">
               <div className="composer-controls">
-                {/* <button className="composer-pill" onClick={() => setActivePanel("workspace")}>
-                  <FolderIcon />
-                  <span>{selectedProject ? selectedProject.name : "Select workspace"}</span>
-                </button> */}
 
                 <label className="composer-select">
                   <SparklesIcon />
@@ -1199,21 +1040,14 @@ export default function App() {
                   </select>
                 </label>
 
-                {/* <label className="composer-input"> */}
-                {/* <StackIcon /> */}
                 <input
                   value={selectedModel}
-                  // onChange={(event) => setSelectedModel(event.target.value)}
                   placeholder="Model id"
                   hidden
                 />
-                {/* </label> */}
               </div>
 
               <div className="composer-actions">
-                {/* <button className="mini-icon-button" onClick={handleBrowseWorkspace} aria-label="Browse workspace">
-                  <PlusIcon />
-                </button> */}
                 <button
                   className="composer-pill"
                   onClick={handleCreateRun}
@@ -1302,45 +1136,6 @@ export default function App() {
                   <button onClick={handleCreateProject}>Add project</button>
                 </div>
 
-                {/* <div className="drawer-grid">
-                  <label className="drawer-field drawer-field-wide">
-                    <span>Project thread title</span>
-                    <input
-                      value={threadTitle}
-                      onChange={(event) => setThreadTitle(event.target.value)}
-                      placeholder="Project implementation thread"
-                    />
-                  </label>
-                </div>
-
-                <div className="drawer-actions">
-                  <button onClick={handleCreateThread} disabled={!selectedProject}>
-                    Save thread title
-                  </button>
-                </div> */}
-
-                {/* <div className="drawer-section-head">
-                  <span>Projects</span>
-                  <span>{snapshot.projects.length}</span>
-                </div>
-
-                <div className="drawer-list">
-                  {snapshot.projects.length === 0 ? (
-                    <div className="drawer-empty">
-                      No projects yet. Browse to a folder and add the first workspace here.
-                    </div>
-                  ) : null}
-                  {snapshot.projects.map((project) => (
-                    <button
-                      key={project.id}
-                      className={`drawer-list-item ${project.id === selectedProject?.id ? "drawer-list-item-active" : ""}`}
-                      onClick={() => handleProjectSelect(project)}
-                    >
-                      <strong>{project.name}</strong>
-                      <span>{project.workspacePath}</span>
-                    </button>
-                  ))}
-                </div> */}
               </section>
             ) : null}
 
