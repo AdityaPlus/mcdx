@@ -726,11 +726,11 @@ svg {
   border-color: rgba(156, 200, 255, 0.15);
 } */
 
-/* .event-card-source {
+.event-card-source {
   display: flex;
   align-items: center;
   gap: 0.45rem;
-} */
+}
 
 .event-card-user {
   background: #161719;
@@ -754,6 +754,7 @@ svg {
   margin: 0.65rem 0 0;
   color: #d9d7cf;
   line-height: 1.52;
+  white-space: pre-wrap;
 }
 
 .run-history-grid,

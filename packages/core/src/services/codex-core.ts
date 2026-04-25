@@ -160,14 +160,14 @@ interface ExecutionDirective {
 
 type QueuedAction =
   | {
-      kind: "write-batch";
-      files: ExecutionFilePayload[];
-    }
+    kind: "write-batch";
+    files: ExecutionFilePayload[];
+  }
   | {
-      kind: "shell";
-      command: string;
-      reason: string;
-    };
+    kind: "shell";
+    command: string;
+    reason: string;
+  };
 
 export class CodexCore extends EventEmitter {
   private state = createDefaultState("");
@@ -421,7 +421,11 @@ export class CodexCore extends EventEmitter {
     this.ensureExecutionTrace(run);
     this.updateThreadMemory(run);
 
-    this.pushEvent(run.id, "user", "goal", run.goal);
+    this.pushDetailedEvent(run.id, "user", "goal", "New request received.", [
+      `Goal: ${run.goal}`,
+      `Mode: ${run.mode}`,
+      `Autonomous execution: ${run.autonomous ? "enabled" : "disabled"}`
+    ]);
     await this.persist();
 
     void this.startRun(run.id);
@@ -448,12 +452,16 @@ export class CodexCore extends EventEmitter {
       run.status = "cancelled";
       run.stage = "cancelled";
       run.updatedAt = nowIso();
-      this.pushEvent(run.id, "system", "approval", `Approval rejected: ${approval.title}`);
+      this.pushDetailedEvent(run.id, "system", "approval", `Approval rejected: ${approval.title}`, [
+        approval.description
+      ]);
       await this.persist();
       return;
     }
 
-    this.pushEvent(run.id, "system", "approval", `Approval granted: ${approval.title}`);
+    this.pushDetailedEvent(run.id, "system", "approval", `Approval granted: ${approval.title}`, [
+      approval.description
+    ]);
     await this.persist();
 
     try {
@@ -684,13 +692,17 @@ export class CodexCore extends EventEmitter {
 
   private async startRun(runId: string): Promise<void> {
     const run = this.requireRun(runId);
+    const project = this.requireProject(run.projectId);
     const provider = run.providerId ? this.requireProvider(run.providerId) : undefined;
     const model = run.model;
 
     run.status = "running";
     run.stage = "spec";
     run.updatedAt = nowIso();
-    this.pushEvent(run.id, "pm", "status", "Generating spec.");
+    this.pushDetailedEvent(run.id, "pm", "status", "Turning the request into a scoped specification.", [
+      `Project: ${project.name}`,
+      `Goal: ${summarizeIntent(run.goal)}`
+    ]);
     await this.persist();
 
     try {
@@ -714,10 +726,17 @@ export class CodexCore extends EventEmitter {
       const normalizedSpec = normalizeSpecPayload(spec, run.goal);
       this.recordContractRepair(run.id, "Spec", spec, normalizedSpec);
       this.attachArtifact(run.id, "plan", "Spec", JSON.stringify(normalizedSpec, null, 2));
+      this.pushDetailedEvent(run.id, "pm", "decision", "Specification ready.", [
+        normalizedSpec.summary,
+        `${normalizedSpec.goals.length} goal${normalizedSpec.goals.length === 1 ? "" : "s"}`,
+        `${normalizedSpec.acceptanceCriteria.length} acceptance check${normalizedSpec.acceptanceCriteria.length === 1 ? "" : "s"}`
+      ]);
 
       run.stage = "architecture";
       run.updatedAt = nowIso();
-      this.pushEvent(run.id, "architect", "status", "Designing architecture.");
+      this.pushDetailedEvent(run.id, "architect", "status", "Designing the implementation architecture.", [
+        `Spec summary: ${normalizedSpec.summary}`
+      ]);
       await this.persist();
 
       const architecture = await this.providers.generateJson<ArchitecturePayload>(
@@ -732,10 +751,16 @@ export class CodexCore extends EventEmitter {
       const normalizedArchitecture = normalizeArchitecturePayload(architecture);
       this.recordContractRepair(run.id, "Architecture", architecture, normalizedArchitecture);
       this.attachArtifact(run.id, "plan", "Architecture", JSON.stringify(normalizedArchitecture, null, 2));
+      this.pushDetailedEvent(run.id, "architect", "decision", "Architecture drafted.", [
+        `${normalizedArchitecture.components.length} component${normalizedArchitecture.components.length === 1 ? "" : "s"} outlined`,
+        normalizedArchitecture.risks.length > 0 ? `Key risk: ${normalizedArchitecture.risks[0]}` : "No major risks were reported."
+      ]);
 
       run.stage = "planning";
       run.updatedAt = nowIso();
-      this.pushEvent(run.id, "planner", "status", "Breaking work into tasks.");
+      this.pushDetailedEvent(run.id, "planner", "status", "Breaking the architecture into execution tasks.", [
+        `${normalizedArchitecture.components.length} component${normalizedArchitecture.components.length === 1 ? "" : "s"} will be sequenced`
+      ]);
       await this.persist();
 
       const planning = await this.providers.generateJson<PlanningPayload>(
@@ -750,10 +775,17 @@ export class CodexCore extends EventEmitter {
       const normalizedPlanning = normalizePlanningPayload(planning, normalizedArchitecture);
       this.recordContractRepair(run.id, "Task Plan", planning, normalizedPlanning);
       this.attachArtifact(run.id, "plan", "Task Plan", JSON.stringify(normalizedPlanning, null, 2));
+      this.pushDetailedEvent(run.id, "planner", "decision", "Execution plan ready.", [
+        `${normalizedPlanning.tasks.length} task${normalizedPlanning.tasks.length === 1 ? "" : "s"} planned`,
+        normalizedPlanning.milestones.length > 0 ? `Next milestone: ${normalizedPlanning.milestones[0]}` : null,
+        normalizedPlanning.validation.length > 0 ? `Validation focus: ${normalizedPlanning.validation[0]}` : null
+      ]);
 
       run.stage = "review";
       run.updatedAt = nowIso();
-      this.pushEvent(run.id, "critic", "status", "Collecting checkpoints.");
+      this.pushDetailedEvent(run.id, "critic", "status", "Reviewing the plan for risks and checkpoints.", [
+        "Looking for missing approvals, test focus, and caution areas."
+      ]);
       await this.persist();
 
       const review = await this.providers.generateJson<ReviewPayload>(
@@ -771,30 +803,41 @@ export class CodexCore extends EventEmitter {
       this.recordContractRepair(run.id, "Execution Checkpoints", review, normalizedReview);
       this.attachArtifact(run.id, "note", "Execution Checkpoints", JSON.stringify(normalizedReview, null, 2));
       this.integrateCriticFeedback(run, normalizedReview);
+      this.pushDetailedEvent(run.id, "critic", "decision", "Checkpoints prepared.", [
+        `${normalizedReview.approvals.length} approval checkpoint${normalizedReview.approvals.length === 1 ? "" : "s"}`,
+        normalizedReview.testFocus.length > 0 ? `Test focus: ${normalizedReview.testFocus[0]}` : null,
+        normalizedReview.cautions.length > 0 ? `Main caution: ${normalizedReview.cautions[0]}` : null
+      ]);
 
       if (run.mode === "ask") {
         run.stage = "done";
         run.status = "done";
         run.updatedAt = nowIso();
-        this.pushEvent(run.id, "system", "status", "Ask-mode run completed.");
+        this.pushDetailedEvent(run.id, "system", "status", "Ask-mode run completed.", [
+          "Specification, architecture, plan, and review notes were generated without changing files."
+        ]);
         await this.persist();
         return;
       }
 
       run.stage = "execution";
       run.updatedAt = nowIso();
-      this.pushEvent(run.id, "worker", "status", "Preparing execution workspace.");
+      this.pushDetailedEvent(run.id, "worker", "status", "Preparing the execution workspace.", [
+        `Workspace: ${project.workspacePath}`,
+        provider ? `Provider: ${provider.label}` : null,
+        model ? `Model: ${model}` : null
+      ]);
       await this.persist();
 
-      const project = this.requireProject(run.projectId);
       const isGitWorkspace = await this.worktrees.isGitWorkspace(project.workspacePath);
 
       if (!isGitWorkspace) {
-        this.pushEvent(
+        this.pushDetailedEvent(
           run.id,
           "system",
           "status",
-          "Workspace is not a git repository. Continuing in direct workspace mode."
+          "Workspace is not a git repository. Continuing in direct workspace mode.",
+          [`Path: ${project.workspacePath}`]
         );
         await this.persist();
         await this.prepareWorkspace(run.id);
@@ -831,7 +874,10 @@ export class CodexCore extends EventEmitter {
       "Workspace Ready",
       `Mode: ${lease.mode}\nPath: ${lease.worktreePath}\nBranch: ${lease.branchName}`
     );
-    this.pushEvent(run.id, "system", "status", `Workspace prepared in ${lease.mode} mode.`);
+    this.pushDetailedEvent(run.id, "system", "status", `Workspace prepared in ${lease.mode} mode.`, [
+      `Path: ${lease.worktreePath}`,
+      `Branch: ${lease.branchName}`
+    ]);
 
     await this.persist();
     await this.planExecution(run.id, {
@@ -854,7 +900,10 @@ export class CodexCore extends EventEmitter {
     run.status = "running";
     run.stage = "execution";
     run.updatedAt = nowIso();
-    this.pushEvent(run.id, "worker", "status", "Inspecting workspace.");
+    this.pushDetailedEvent(run.id, "worker", "status", "Inspecting the workspace and gathering focused context.", [
+      `Reason: ${directive.reason}`,
+      directive.focusTasks.length > 0 ? `Focus: ${compactList(directive.focusTasks, 3)}` : "Focus: full task plan"
+    ]);
     await this.persist();
 
     const planning = this.readStructuredArtifact<PlanningPayload>(
@@ -874,6 +923,11 @@ export class CodexCore extends EventEmitter {
     );
     this.attachArtifact(run.id, "note", "Workspace Context", workspaceContext);
     this.attachArtifact(run.id, "plan", "Execution Focus", JSON.stringify(directive, null, 2));
+    this.pushDetailedEvent(run.id, "worker", "decision", "Context package prepared for execution.", [
+      `${contextBundle.fileInsights.length} file insight${contextBundle.fileInsights.length === 1 ? "" : "s"} available`,
+      `${contextBundle.update.changedFiles.length} changed file${contextBundle.update.changedFiles.length === 1 ? "" : "s"} detected since the last context refresh`,
+      `Key files: ${compactList(contextBundle.context.keyFiles, 4)}`
+    ]);
 
     if (run.mode === "review") {
       const reviewPayload = await this.providers.generateJson<WorkspaceReviewPayload>(
@@ -922,7 +976,9 @@ export class CodexCore extends EventEmitter {
     this.attachArtifact(run.id, "note", "Task Alignment", JSON.stringify(alignment, null, 2));
 
     if (alignment.shouldReplan && directive.source !== "adaptive") {
-      this.pushEvent(run.id, "planner", "status", "Execution actions were weakly aligned. Replanning.");
+      this.pushDetailedEvent(run.id, "planner", "status", "Execution actions were weakly aligned, so the plan is being adjusted.", [
+        alignment.remainingTasks.length > 0 ? `Still uncovered: ${compactList(alignment.remainingTasks, 3)}` : null
+      ]);
       await this.planExecution(run.id, {
         reason: "Replan because proposed actions were weakly aligned with the task plan.",
         focusTasks: alignment.remainingTasks.slice(0, 4),
@@ -932,6 +988,12 @@ export class CodexCore extends EventEmitter {
     }
 
     this.attachArtifact(run.id, "plan", "Execution Blueprint", JSON.stringify(blueprint, null, 2));
+    this.pushDetailedEvent(run.id, "worker", "decision", "Implementation blueprint is ready.", [
+      blueprint.summary || "The worker selected the next concrete implementation slice.",
+      `${blueprint.files.length} file change${blueprint.files.length === 1 ? "" : "s"} planned`,
+      `${blueprint.commands.length} command${blueprint.commands.length === 1 ? "" : "s"} queued`,
+      alignment.remainingTasks.length > 0 ? `Remaining focus: ${compactList(alignment.remainingTasks, 3)}` : null
+    ]);
 
     const generatedFiles = await this.generateExecutionFiles(
       run,
@@ -950,7 +1012,9 @@ export class CodexCore extends EventEmitter {
         run.id,
         "worker",
         "decision",
-        `Prepared a diff preview for ${generatedFiles.length} file${generatedFiles.length === 1 ? "" : "s"}.`
+        formatDetailedMessage(`Prepared a diff preview for ${generatedFiles.length} file${generatedFiles.length === 1 ? "" : "s"}.`, [
+          `Files: ${compactList(generatedFiles.map((file) => file.path), 4)}`
+        ])
       );
     }
 
@@ -962,24 +1026,23 @@ export class CodexCore extends EventEmitter {
         "Skipped Commands",
         sanitizedCommands.skipped.join("\n")
       );
-      this.pushEvent(
+      this.pushDetailedEvent(
         run.id,
         "worker",
         "log",
-        `Skipped ${sanitizedCommands.skipped.length} redundant scaffold command${
-          sanitizedCommands.skipped.length === 1 ? "" : "s"
-        }.`
+        `Skipped ${sanitizedCommands.skipped.length} command${sanitizedCommands.skipped.length === 1 ? "" : "s"} that were unsafe or redundant.`,
+        sanitizedCommands.skipped.slice(0, 3)
       );
     }
 
     const actions: QueuedAction[] = [
       ...(generatedFiles.length > 0
         ? [
-            {
-              kind: "write-batch" as const,
-              files: generatedFiles
-            }
-          ]
+          {
+            kind: "write-batch" as const,
+            files: generatedFiles
+          }
+        ]
         : []),
       ...sanitizedCommands.commands.map<QueuedAction>((command) => ({
         kind: "shell",
@@ -1015,19 +1078,23 @@ export class CodexCore extends EventEmitter {
     const generatedFiles: ExecutionFilePayload[] = [];
 
     if (blueprintFiles.length > plannedFiles.length) {
-      this.pushEvent(
+      this.pushDetailedEvent(
         run.id,
         "worker",
         "log",
-        `Execution plan proposed ${blueprintFiles.length} files. Only the first ${plannedFiles.length} will be generated in this pass.`
+        `Execution plan proposed ${blueprintFiles.length} files. Only the first ${plannedFiles.length} will be generated in this pass.`,
+        ["Additional files can be generated in a later pass if needed."]
       );
     }
 
     for (const file of plannedFiles) {
       const safePath = this.workspace.validateRelativePath(workspacePath, file.path);
       file.path = safePath;
-      this.pushEvent(run.id, "worker", "status", `Drafting ${file.path}.`);
       const existingContent = await this.workspace.readWorkspaceFileIfExists(workspacePath, file.path);
+      this.pushDetailedEvent(run.id, "worker", "status", `Drafting ${file.path}.`, [
+        existingContent === null ? "Creating a new file." : "Updating an existing file.",
+        file.reason || file.purpose || "Applying the next planned change."
+      ]);
 
       try {
         const rawContent = await this.providers.generateText(
@@ -1047,7 +1114,11 @@ export class CodexCore extends EventEmitter {
           })
         );
 
-        const content = normalizeGeneratedFileContent(rawContent, file.path);
+        const content = ensureWritableTextContent(
+          file.path,
+          normalizeGeneratedFileContent(rawContent, file.path),
+          existingContent
+        );
         generatedFiles.push({
           path: file.path,
           reason: file.reason,
@@ -1055,15 +1126,17 @@ export class CodexCore extends EventEmitter {
         });
 
         this.attachArtifact(run.id, "note", `Draft ${file.path}`, previewGeneratedContent(content));
-        this.pushEvent(run.id, "worker", "decision", `Prepared ${file.path}.`);
+        this.pushDetailedEvent(run.id, "worker", "decision", `Prepared ${file.path}.`, [
+          existingContent === null ? "New file draft completed." : "Existing file draft updated.",
+          `${content.trim().length} visible characters generated`
+        ]);
       } catch (error) {
-        this.pushEvent(
+        this.pushDetailedEvent(
           run.id,
           "worker",
           "log",
-          `Failed to prepare ${file.path}: ${
-            error instanceof Error ? error.message : "Unknown file generation error."
-          }`
+          `Failed to prepare ${file.path}.`,
+          [error instanceof Error ? error.message : "Unknown file generation error."]
         );
       }
     }
@@ -1105,36 +1178,36 @@ export class CodexCore extends EventEmitter {
       run,
       nextAction.kind === "write-batch"
         ? {
-            title:
-              nextAction.files.length === 1
-                ? `Write ${nextAction.files[0].path}`
-                : `Write ${nextAction.files.length} files`,
-            description:
-              nextAction.files.length === 1
-                ? `Apply AI-generated changes to ${nextAction.files[0].path}. Review the "Proposed File Changes" diff artifact before approving. Reason: ${nextAction.files[0].reason}`
-                : [
-                    `Apply AI-generated changes to ${nextAction.files.length} files.`,
-                    `Review the "Proposed File Changes" diff artifact before approving.`,
-                    ...nextAction.files.slice(0, 5).map((file) => `- ${file.path}: ${file.reason}`),
-                    nextAction.files.length > 5
-                      ? `- ... ${nextAction.files.length - 5} more files`
-                      : ""
-                  ]
-                    .filter(Boolean)
-                    .join("\n"),
-            tool: "write",
-            risk: "medium",
-            scope: this.getWorkspacePathForRun(run),
-            payload: JSON.stringify(nextAction)
-          }
+          title:
+            nextAction.files.length === 1
+              ? `Write ${nextAction.files[0].path}`
+              : `Write ${nextAction.files.length} files`,
+          description:
+            nextAction.files.length === 1
+              ? `Apply AI-generated changes to ${nextAction.files[0].path}. Review the "Proposed File Changes" diff artifact before approving. Reason: ${nextAction.files[0].reason}`
+              : [
+                `Apply AI-generated changes to ${nextAction.files.length} files.`,
+                `Review the "Proposed File Changes" diff artifact before approving.`,
+                ...nextAction.files.slice(0, 5).map((file) => `- ${file.path}: ${file.reason}`),
+                nextAction.files.length > 5
+                  ? `- ... ${nextAction.files.length - 5} more files`
+                  : ""
+              ]
+                .filter(Boolean)
+                .join("\n"),
+          tool: "write",
+          risk: "medium",
+          scope: this.getWorkspacePathForRun(run),
+          payload: JSON.stringify(nextAction)
+        }
         : {
-            title: `Run command: ${nextAction.command}`,
-            description: `Execute "${nextAction.command}". Command output will be saved in the artifacts panel. Reason: ${nextAction.reason}`,
-            tool: "shell",
-            risk: assessCommandRisk(nextAction.command),
-            scope: this.getWorkspacePathForRun(run),
-            payload: JSON.stringify(nextAction)
-          }
+          title: `Run command: ${nextAction.command}`,
+          description: `Execute "${nextAction.command}". Command output will be saved in the artifacts panel. Reason: ${nextAction.reason}`,
+          tool: "shell",
+          risk: assessCommandRisk(nextAction.command),
+          scope: this.getWorkspacePathForRun(run),
+          payload: JSON.stringify(nextAction)
+        }
     );
   }
 
@@ -1153,7 +1226,9 @@ export class CodexCore extends EventEmitter {
       const writtenPaths: string[] = [];
       for (const file of payload.files) {
         file.path = this.workspace.validateRelativePath(workspacePath, file.path);
-        const writtenFile = await this.workspace.writeWorkspaceFile(workspacePath, file.path, file.content);
+        const safeContent = ensureWritableTextContent(file.path, file.content);
+        const existingBeforeWrite = await this.workspace.readWorkspaceFileIfExists(workspacePath, file.path);
+        const writtenFile = await this.workspace.writeWorkspaceFile(workspacePath, file.path, safeContent);
         writtenPaths.push(file.path);
         this.attachArtifact(
           run.id,
@@ -1161,7 +1236,10 @@ export class CodexCore extends EventEmitter {
           `Wrote ${file.path}`,
           `Reason: ${file.reason}\nWritten to: ${writtenFile}`
         );
-        this.pushEvent(run.id, "worker", "decision", `Wrote ${file.path}.`);
+        this.pushDetailedEvent(run.id, "worker", "decision", `Wrote ${file.path}.`, [
+          existingBeforeWrite === null ? "Created a new file in the workspace." : "Updated an existing workspace file.",
+          `${safeContent.trim().length} visible characters written`
+        ]);
       }
 
       this.recordTraceFiles(run, writtenPaths);
@@ -1175,6 +1253,9 @@ export class CodexCore extends EventEmitter {
       throw new Error(`Blocked unsafe command "${payload.command}": ${unsafeReason}`);
     }
 
+    this.pushDetailedEvent(run.id, "worker", "status", `Running command: ${payload.command}`, [
+      payload.reason
+    ]);
     const result = await this.commands.run(payload.command, workspacePath);
     const analysis = analyzeCommandResult(result);
     this.recordTraceCommand(run, result, analysis);
@@ -1182,7 +1263,10 @@ export class CodexCore extends EventEmitter {
     this.attachArtifact(run.id, "note", `Command Analysis: ${payload.command}`, JSON.stringify(analysis, null, 2));
 
     if (!result.success) {
-      this.pushEvent(run.id, "worker", "log", `Command failed: ${payload.command}`);
+      this.pushDetailedEvent(run.id, "worker", "log", `Command failed: ${payload.command}`, [
+        analysis.summary,
+        `Exit code: ${result.code ?? "unknown"}`
+      ]);
       const didQueueSelfHeal = await this.trySelfHealCommand(run, payload, result, analysis);
       if (didQueueSelfHeal) {
         return;
@@ -1199,7 +1283,10 @@ export class CodexCore extends EventEmitter {
       );
     }
 
-    this.pushEvent(run.id, "worker", "decision", `Command completed: ${payload.command}`);
+    this.pushDetailedEvent(run.id, "worker", "decision", `Command completed: ${payload.command}`, [
+      analysis.summary,
+      `Duration: ${result.durationMs}ms`
+    ]);
   }
 
   private async finalizeRun(runId: string): Promise<void> {
@@ -1211,7 +1298,9 @@ export class CodexCore extends EventEmitter {
     run.stage = "qa";
     run.status = "running";
     run.updatedAt = nowIso();
-    this.pushEvent(run.id, "qa", "status", "Collecting final diff and run summary.");
+    this.pushDetailedEvent(run.id, "qa", "status", "Running final validation and assembling the run summary.", [
+      "Collecting workspace diff, QA command results, and completion notes."
+    ]);
     await this.persist();
 
     const diff = await this.safeCollectDiff(workspacePath);
@@ -1260,7 +1349,11 @@ export class CodexCore extends EventEmitter {
       run.stage = "execution";
       run.status = "running";
       run.updatedAt = nowIso();
-      this.pushEvent(run.id, "worker", "status", `Autonomous continuation ${run.iterationCount}: ${autonomyDecision.rationale}`);
+      this.pushDetailedEvent(run.id, "worker", "status", `Autonomous continuation ${run.iterationCount} started.`, [
+        autonomyDecision.rationale,
+        autonomyDecision.nextGoal ? `Next goal: ${autonomyDecision.nextGoal}` : null,
+        autonomyDecision.focusTasks.length > 0 ? `Focus tasks: ${compactList(autonomyDecision.focusTasks, 3)}` : null
+      ]);
       await this.persist();
       await this.planExecution(run.id, {
         reason: autonomyDecision.nextGoal || autonomyDecision.rationale,
@@ -1273,6 +1366,10 @@ export class CodexCore extends EventEmitter {
     const syncSummary = await this.syncRunWorkspaceToProject(run);
     if (syncSummary) {
       this.attachArtifact(run.id, "note", "Workspace Sync", JSON.stringify(syncSummary, null, 2));
+      this.pushDetailedEvent(run.id, "system", "decision", "Synced worktree changes back to the project workspace.", [
+        syncSummary.syncedFiles.length > 0 ? `Files: ${compactList(syncSummary.syncedFiles, 4)}` : "No source files needed syncing.",
+        syncSummary.deletedFiles.length > 0 ? `Deleted files still need manual review: ${compactList(syncSummary.deletedFiles, 3)}` : null
+      ]);
     }
 
     await this.releaseRunLease(run);
@@ -1284,7 +1381,11 @@ export class CodexCore extends EventEmitter {
     run.stage = "done";
     run.status = "done";
     run.updatedAt = nowIso();
-    this.pushEvent(run.id, "system", "status", "Run completed.");
+    this.pushDetailedEvent(run.id, "system", "status", "Run completed.", [
+      summary.overview,
+      summary.runInstructions[0] ? `Run tip: ${summary.runInstructions[0]}` : null,
+      summary.testInstructions[0] ? `Test tip: ${summary.testInstructions[0]}` : null
+    ]);
     await this.persist();
   }
 
@@ -1352,7 +1453,9 @@ export class CodexCore extends EventEmitter {
     if (!this.shouldAutoApproveRun(run)) {
       run.status = "waiting_approval";
       run.updatedAt = nowIso();
-      this.pushEvent(run.id, "system", "approval", `Waiting for approval: ${approval.title}`);
+      this.pushDetailedEvent(run.id, "system", "approval", `Waiting for approval: ${approval.title}`, [
+        approval.description
+      ]);
       await this.persist();
       return;
     }
@@ -1361,7 +1464,9 @@ export class CodexCore extends EventEmitter {
     approval.resolvedAt = nowIso();
     run.status = "running";
     run.updatedAt = nowIso();
-    this.pushEvent(run.id, "system", "approval", `Autonomous approval granted: ${approval.title}`);
+    this.pushDetailedEvent(run.id, "system", "approval", `Autonomous approval granted: ${approval.title}`, [
+      approval.description
+    ]);
     await this.persist();
 
     if (approval.tool === "worktree") {
@@ -1421,6 +1526,16 @@ export class CodexCore extends EventEmitter {
     this.state.events.unshift(event);
     this.emit("event", event);
     return event;
+  }
+
+  private pushDetailedEvent(
+    runId: string,
+    source: RunEvent["source"],
+    kind: RunEvent["kind"],
+    headline: string,
+    details: Array<string | null | undefined> = []
+  ): RunEvent {
+    return this.pushEvent(runId, source, kind, formatDetailedMessage(headline, details));
   }
 
   private async failRun(runId: string, error: unknown): Promise<void> {
@@ -2052,7 +2167,21 @@ export class CodexCore extends EventEmitter {
         continue;
       }
 
-      await this.workspace.writeWorkspaceFile(project.workspacePath, relativePath, content);
+      try {
+        const safeContent = ensureWritableTextContent(relativePath, content);
+        await this.workspace.writeWorkspaceFile(project.workspacePath, relativePath, safeContent);
+      } catch (error) {
+        this.attachArtifact(
+          run.id,
+          "note",
+          `Skipped Empty Sync ${relativePath}`,
+          error instanceof Error ? error.message : "Skipping suspiciously empty synced file."
+        );
+        this.pushDetailedEvent(run.id, "system", "log", `Skipped syncing ${relativePath}.`, [
+          error instanceof Error ? error.message : "The file content looked empty or unsafe."
+        ]);
+        continue;
+      }
       syncedFiles.push(relativePath);
     }
 
@@ -2154,6 +2283,9 @@ export class CodexCore extends EventEmitter {
         "Continuous QA",
         "No package or test/build commands were detected for this workspace."
       );
+      this.pushDetailedEvent(run.id, "qa", "status", "Continuous QA found no runnable test or build commands.", [
+        "The run can still complete, but validation relied on file generation and diff inspection."
+      ]);
       return results;
     }
 
@@ -2169,7 +2301,9 @@ export class CodexCore extends EventEmitter {
         continue;
       }
 
-      this.pushEvent(run.id, "qa", "status", `Running QA: ${qaCommand.command}`);
+      this.pushDetailedEvent(run.id, "qa", "status", `Running QA: ${qaCommand.command}`, [
+        qaCommand.reason
+      ]);
       const result = await this.commands.run(qaCommand.command, workspacePath, 3 * 60 * 1000);
       const analysis = analyzeCommandResult(result);
       this.recordTraceCommand(run, result, analysis);
@@ -2187,9 +2321,15 @@ export class CodexCore extends EventEmitter {
       );
 
       if (!result.success) {
-        this.pushEvent(run.id, "qa", "log", `QA failed: ${qaCommand.command}`);
+        this.pushDetailedEvent(run.id, "qa", "log", `QA failed: ${qaCommand.command}`, [
+          analysis.summary
+        ]);
         break;
       }
+
+      this.pushDetailedEvent(run.id, "qa", "decision", `QA passed: ${qaCommand.command}`, [
+        analysis.summary
+      ]);
     }
 
     this.attachArtifact(
@@ -2234,7 +2374,10 @@ export class CodexCore extends EventEmitter {
 
     const attempt = existingAttempts + 1;
     const workspacePath = this.getWorkspacePathForRun(run);
-    this.pushEvent(run.id, "worker", "status", `Diagnosing failure and preparing self-heal attempt ${attempt}.`);
+    this.pushDetailedEvent(run.id, "worker", "status", `Diagnosing the failure and preparing self-heal attempt ${attempt}.`, [
+      `Command: ${failedCommand.command}`,
+      analysis.summary
+    ]);
 
     try {
       const contextBundle = await this.refreshProjectContext(run.projectId, `self-heal-${attempt}`, workspacePath);
@@ -2311,20 +2454,20 @@ export class CodexCore extends EventEmitter {
         blueprint.commands.length > 0
           ? blueprint.commands
           : [
-              {
-                command: failedCommand.command,
-                reason: `Retry after self-healing attempt ${attempt}.`
-              }
-            ];
+            {
+              command: failedCommand.command,
+              reason: `Retry after self-healing attempt ${attempt}.`
+            }
+          ];
       const sanitizedCommands = sanitizeExecutionCommands(retryCommands, generatedFiles);
       const repairActions: QueuedAction[] = [
         ...(generatedFiles.length > 0
           ? [
-              {
-                kind: "write-batch" as const,
-                files: generatedFiles
-              }
-            ]
+            {
+              kind: "write-batch" as const,
+              files: generatedFiles
+            }
+          ]
           : []),
         ...sanitizedCommands.commands.map<QueuedAction>((command) => ({
           kind: "shell",
@@ -2339,7 +2482,11 @@ export class CodexCore extends EventEmitter {
 
       const nextQueue = [...this.getExecutionQueue(run.id), ...repairActions];
       this.attachArtifact(run.id, "plan", "Execution Queue", JSON.stringify(nextQueue, null, 2));
-      this.pushEvent(run.id, "worker", "decision", `Queued self-healing attempt ${attempt}.`);
+      this.pushDetailedEvent(run.id, "worker", "decision", `Queued self-healing attempt ${attempt}.`, [
+        blueprint.summary || "Repair actions were appended to the execution queue.",
+        generatedFiles.length > 0 ? `Files: ${compactList(generatedFiles.map((file) => file.path), 4)}` : null,
+        sanitizedCommands.commands.length > 0 ? `Retry commands: ${compactList(sanitizedCommands.commands.map((command) => command.command), 2)}` : null
+      ]);
       run.status = "waiting_approval";
       run.updatedAt = nowIso();
       return true;
@@ -2729,9 +2876,8 @@ function deriveProjectSummary(
   const languages = appendManyUnique([], insights.map((insight) => insight.language).filter(Boolean), 5);
   const coreFiles = insights.filter((insight) => insight.isCoreModule || insight.isEntryPoint).length;
   const subject = heading || latestGoal || `${project.name} workspace`;
-  return `${project.name}: ${subject}. Indexed ${insights.length} files, including ${coreFiles} entry/core files${
-    languages.length > 0 ? ` across ${languages.join(", ")}` : ""
-  }.`;
+  return `${project.name}: ${subject}. Indexed ${insights.length} files, including ${coreFiles} entry/core files${languages.length > 0 ? ` across ${languages.join(", ")}` : ""
+    }.`;
 }
 
 function deriveProjectPurpose(project: Project, readme: string | null, latestGoal?: string): string {
@@ -2986,8 +3132,8 @@ function hasEntryPointMarker(relativePath: string, content: string): boolean {
   return (
     normalized.endsWith(".py") && content.includes('if __name__ == "__main__"')
   ) || (
-    /\.(tsx|jsx|ts|js)$/.test(normalized) && /createRoot\(|app\.listen\(|new BrowserWindow\(|program\.parse\(/.test(content)
-  );
+      /\.(tsx|jsx|ts|js)$/.test(normalized) && /createRoot\(|app\.listen\(|new BrowserWindow\(|program\.parse\(/.test(content)
+    );
 }
 
 function canPromoteToCore(role: FileInsight["role"]): boolean {
@@ -3018,11 +3164,12 @@ function extractReadmeParagraph(readme: string | null): string | null {
 
 function summarizeIntent(goal: string): string {
   const normalized = goal.trim().replace(/\s+/g, " ");
-  if (normalized.length <= 120) {
-    return normalized;
-  }
+  return normalized;
+  // if (normalized.length <= 120) {
+  //   return normalized;
+  // }
 
-  return `${normalized.slice(0, 117)}...`;
+  // return `${normalized.slice(0, 117)}...`;
 }
 
 function appendUnique(items: string[], item: string, limit: number): string[] {
@@ -3170,23 +3317,23 @@ function normalizeReviewPayload(payload: Partial<ReviewPayload>): ReviewPayload 
 function normalizeWorkspaceReviewPayload(payload: Partial<WorkspaceReviewPayload>): WorkspaceReviewPayload {
   const findings = Array.isArray(payload.findings)
     ? payload.findings
-        .filter(
-          (finding) =>
-            finding &&
-            typeof finding.file === "string" &&
-            typeof finding.issue === "string" &&
-            typeof finding.recommendation === "string"
-        )
-        .map((finding) => ({
-          severity:
-            finding.severity === "high" || finding.severity === "medium" || finding.severity === "low"
-              ? finding.severity
-              : "medium",
-          file: finding.file.trim() || "general",
-          issue: finding.issue.trim(),
-          recommendation: finding.recommendation.trim()
-        }))
-        .filter((finding) => finding.issue && finding.recommendation)
+      .filter(
+        (finding) =>
+          finding &&
+          typeof finding.file === "string" &&
+          typeof finding.issue === "string" &&
+          typeof finding.recommendation === "string"
+      )
+      .map((finding) => ({
+        severity:
+          finding.severity === "high" || finding.severity === "medium" || finding.severity === "low"
+            ? finding.severity
+            : "medium",
+        file: finding.file.trim() || "general",
+        issue: finding.issue.trim(),
+        recommendation: finding.recommendation.trim()
+      }))
+      .filter((finding) => finding.issue && finding.recommendation)
     : [];
 
   return {
@@ -3231,15 +3378,42 @@ function normalizeAutonomyDecisionPayload(
   };
 }
 
-function normalizeStringArray(value: unknown, fallback: string[] = []): string[] {
-  const normalized = Array.isArray(value)
-    ? value
-        .filter((entry): entry is string => typeof entry === "string")
-        .map((entry) => entry.trim())
-        .filter(Boolean)
-    : [];
+// function normalizeStringArray(value: unknown, fallback: string[] = []): string[] {
+//   const normalized = Array.isArray(value)
+//     ? value
+//       .filter((entry): entry is string => typeof entry === "string")
+//       .map((entry) => entry.trim())
+//       .filter(Boolean)
+//     : [];
 
-  return normalized.length > 0 ? normalized.slice(0, 24) : fallback.slice(0, 24);
+//   return normalized.length > 0 ? normalized.slice(0, 24) : fallback.slice(0, 24);
+// }
+
+function normalizeStringArray(value: unknown, fallback: string[] = []): string[] {
+  let inputArray: unknown[];
+
+  if (Array.isArray(value)) {
+    inputArray = value;
+  } else if (typeof value === "string") {
+    inputArray = [value];
+  }/* else if (typeof value === "string") {
+    inputArray = value.split(",");
+  }*/ else if (value != null) {
+    // optional: coerce primitives like number/boolean
+    inputArray = [String(value)];
+  } else {
+    inputArray = fallback;
+  }
+
+  const normalized = inputArray
+    .filter((entry): entry is string => typeof entry === "string")
+    .map((entry) => entry.trim())
+    .filter(Boolean);
+
+  // return normalized.length > 0
+  //   ? normalized.slice(0, 24)
+  //   : fallback.slice(0, 24);
+  return normalized;
 }
 
 function buildFallbackRunSummary(
@@ -3404,27 +3578,27 @@ function normalizeExecutionBlueprint(payload: Partial<ExecutionBlueprintPayload>
     summary: typeof payload.summary === "string" ? payload.summary : "",
     files: Array.isArray(payload.files)
       ? payload.files
-          .filter((file) => file && typeof file.path === "string" && typeof file.reason === "string")
-          .map((file) => ({
-            path: file.path.trim(),
-            reason: file.reason.trim(),
-            purpose: typeof file.purpose === "string" ? file.purpose.trim() : ""
-          }))
-          .filter((file) => Boolean(file.path))
+        .filter((file) => file && typeof file.path === "string" && typeof file.reason === "string")
+        .map((file) => ({
+          path: file.path.trim(),
+          reason: file.reason.trim(),
+          purpose: typeof file.purpose === "string" ? file.purpose.trim() : ""
+        }))
+        .filter((file) => Boolean(file.path))
       : [],
     commands: Array.isArray(payload.commands)
       ? payload.commands
-          .filter(
-            (command) =>
-              command &&
-              typeof command.command === "string" &&
-              typeof command.reason === "string" &&
-              command.command.trim()
-          )
-          .map((command) => ({
-            command: command.command.trim(),
-            reason: command.reason.trim()
-          }))
+        .filter(
+          (command) =>
+            command &&
+            typeof command.command === "string" &&
+            typeof command.reason === "string" &&
+            command.command.trim()
+        )
+        .map((command) => ({
+          command: command.command.trim(),
+          reason: command.reason.trim()
+        }))
       : [],
     validation: Array.isArray(payload.validation)
       ? payload.validation.filter((entry): entry is string => typeof entry === "string" && Boolean(entry.trim()))
@@ -3444,6 +3618,25 @@ function normalizeGeneratedFileContent(content: string, filePath: string): strin
   }
 
   return `${unfenced}\n`;
+}
+
+function ensureWritableTextContent(filePath: string, content: string, existingContent?: string | null): string {
+  const normalized = content.replace(/\r\n/g, "\n");
+  const visibleContent = normalized.trim();
+
+  if (!visibleContent) {
+    throw new Error(`Blocked writing an empty or whitespace-only file: ${filePath}`);
+  }
+
+  if (/^(undefined|null)$/i.test(visibleContent)) {
+    throw new Error(`Blocked writing suspicious placeholder content to ${filePath}.`);
+  }
+
+  if (isTextLikeFile(filePath) && visibleContent.length < 2 && !existingContent) {
+    throw new Error(`Blocked writing suspiciously short text content to ${filePath}.`);
+  }
+
+  return normalized.endsWith("\n") ? normalized : `${normalized}\n`;
 }
 
 function previewGeneratedContent(content: string): string {
@@ -3602,5 +3795,43 @@ function getUnsafeCommandReason(command: string): string | null {
     return "direct network download commands are blocked; use provider-generated files or explicit package managers";
   }
 
+  const fileMutationPatterns = [
+    /\btouch\b/,
+    /\b(copy|cp|move|mv|ren|rename|xcopy|robocopy)\b/,
+    /\b(set-content|add-content|out-file|tee-object)\b/,
+    /\bnew-item\b.*\b-itemtype\s+file\b/,
+    /\b(cat|echo|printf|type\s+nul)\b.*(?:>|>>)/,
+    /(^|[^\w])>{1,2}(?![=])/
+  ];
+
+  if (fileMutationPatterns.some((pattern) => pattern.test(normalized))) {
+    return "direct file mutation commands are blocked; use structured workspace file writes instead";
+  }
+
   return null;
+}
+
+function formatDetailedMessage(headline: string, details: Array<string | null | undefined> = []): string {
+  const normalizedDetails = details
+    .map((detail) => detail?.trim())
+    .filter((detail): detail is string => Boolean(detail));
+
+  return [headline.trim(), ...normalizedDetails.map((detail) => `- ${detail}`)].join("\n");
+}
+
+function compactList(items: string[], limit: number): string {
+  const normalizedItems = items.map((item) => item.trim()).filter(Boolean);
+  if (normalizedItems.length === 0) {
+    return "none";
+  }
+
+  if (normalizedItems.length <= limit) {
+    return normalizedItems.join(", ");
+  }
+
+  return `${normalizedItems.slice(0, limit).join(", ")}, +${normalizedItems.length - limit} more`;
+}
+
+function isTextLikeFile(filePath: string): boolean {
+  return /\.(ts|tsx|js|jsx|json|md|html|css|scss|py|go|rs|java|kt|rb|php|cs|swift|toml|ya?ml|txt|svg)$/i.test(filePath);
 }

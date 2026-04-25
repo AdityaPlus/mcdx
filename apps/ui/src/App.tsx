@@ -352,6 +352,9 @@ export default function App() {
     selectedProject?.name || projectName.trim() || inferProjectNameFromPath(workspacePath) || "workspace";
   const activeWorkspacePath = selectedProject?.workspacePath || workspacePath.trim();
   const latestRun = runs[0];
+  const hasActiveRun = runs.some((run) =>
+    run.status === "queued" || run.status === "running" || run.status === "waiting_approval"
+  );
   const hasStageContent = Boolean(selectedThread || runs.length || timelineEvents.length);
   const canStartRun =
     Boolean(goal.trim()) &&
@@ -458,6 +461,11 @@ export default function App() {
 
   async function handleCreateRun() {
     try {
+      if (hasActiveRun) {
+        setStatusMessage("A run is already in progress for this project. Wait for it to finish before starting another one.");
+        return;
+      }
+
       if (!goal.trim()) {
         setStatusMessage("Enter a goal before starting a run.");
         return;
@@ -999,14 +1007,15 @@ export default function App() {
                 ) : null}
                 {visibleTimelineEvents.map((event) => (
                   <article key={event.id} className={`event-card event-card-${event.source}`}>
-                    {/* <header>
+                    {/*<header>
                       <div className="event-card-source">
                         <span className="event-dot" />
                         <strong>{humanizeSource(event.source)}</strong>
                         <span>{humanizeEventKind(event.kind)}</span>
                       </div>
                       <time>{formatClock(event.timestamp)}</time>
-                    </header> */}
+                    </header>*/}
+                    {/* <p>{event.message}</p> */}
                     {event.message}
                   </article>
                 ))}
@@ -1208,8 +1217,9 @@ export default function App() {
                 <button
                   className="composer-pill"
                   onClick={handleCreateRun}
-                  disabled={!canStartRun}
+                  disabled={!canStartRun || hasActiveRun}
                   aria-label="Send"
+                  title={hasActiveRun ? "A run is already in progress" : "Send"}
                 >
                   <SendIcon />
                 </button>
@@ -1221,9 +1231,11 @@ export default function App() {
                 {selectedProvider ? `${selectedProvider.label} · ${effectiveModel || "choose model"}` : "Choose a provider"}
               </span>
               <span>
-                {approvals.length > 0
-                  ? `${approvals.length} pending approval${approvals.length === 1 ? "" : "s"}`
-                  : "Default permissions"}
+                {hasActiveRun
+                  ? "Run in progress"
+                  : approvals.length > 0
+                    ? `${approvals.length} pending approval${approvals.length === 1 ? "" : "s"}`
+                    : "Default permissions"}
               </span>
             </div>
           </section>
