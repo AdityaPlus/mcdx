@@ -30,7 +30,15 @@ const emptySnapshot: Snapshot = {
   settings: {
     dataDir: "",
     cachedWebAccess: "manual"
-  }
+  },
+  projectContexts: [],
+  fileInsights: [],
+  contextUpdates: [],
+  executionTraces: [],
+  threadMemories: [],
+  runSummaries: [],
+  historicalKnowledge: [],
+  rollbackSnapshots: []
 };
 
 const providerKinds: Array<{ value: ProviderProfile["kind"]; label: string }> = [
@@ -95,7 +103,7 @@ export default function App() {
   const [settingsForm, setSettingsForm] = useState({
     pythonPath: "",
     preferredEditor: "vscode" as Project["preferredEditor"],
-    approvalPolicy: "manual" as NonNullable<Snapshot["settings"]["approvalPolicy"]>,
+    approvalPolicy: "trusted-workspace" as NonNullable<Snapshot["settings"]["approvalPolicy"]>,
     cachedWebAccess: "manual" as Snapshot["settings"]["cachedWebAccess"]
   });
   const [providerTestMessage, setProviderTestMessage] = useState("");
@@ -475,7 +483,9 @@ export default function App() {
       setGoal("");
       setThreadTitle("");
       setStatusMessage(
-        "Run created. Watch the stage stream and approve file or command actions when they appear."
+        settingsForm.approvalPolicy === "trusted-workspace"
+          ? "Run created. The app will execute autonomously and stream progress here."
+          : "Run created. Watch the stage stream and approve file or command actions when they appear."
       );
     } catch (error) {
       setStatusMessage(error instanceof Error ? error.message : "Failed to create run.");
@@ -1436,7 +1446,7 @@ export default function App() {
                       }
                     >
                       <option value="manual">Manual</option>
-                      <option value="trusted-workspace">Trusted workspace</option>
+                      <option value="trusted-workspace">Autonomous (trusted workspace)</option>
                     </select>
                   </label>
                   <label className="drawer-field">

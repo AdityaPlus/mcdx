@@ -102,13 +102,21 @@ export function createDefaultState(dataDir: string): AppState {
     providers: defaultProviders,
     leases: [],
     agentProfiles: defaultAgentProfiles,
+    projectContexts: [],
+    fileInsights: [],
+    contextUpdates: [],
+    executionTraces: [],
+    threadMemories: [],
+    runSummaries: [],
+    historicalKnowledge: [],
+    rollbackSnapshots: [],
     settings: {
       dataDir,
       cachedWebAccess: "manual",
       defaultProviderId: defaultProviders[0].id,
       defaultModel: defaultProviders[0].defaultModel,
       preferredEditor: "vscode",
-      approvalPolicy: "manual",
+      approvalPolicy: "trusted-workspace",
       theme: "codex-dark"
     }
   };
