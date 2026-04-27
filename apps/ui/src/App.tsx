@@ -907,7 +907,7 @@ export default function App() {
                   </div>
                 ) : null} */}
                 {visibleTimelineEvents.map((event) => (
-                  <article key={event.id} className={`event-card event-card-${event.source}`}>
+                  <article key={event.id} className={`pre-line event-card event-card-${event.source}`}>
                     {/*<header>
                       <div className="event-card-source">
                         <span className="event-dot" />

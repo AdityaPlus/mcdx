@@ -1343,3 +1343,7 @@ svg {
     transform: translateY(-4px);
   }
 }
+
+.pre-line {
+  white-space: pre-line;
+}

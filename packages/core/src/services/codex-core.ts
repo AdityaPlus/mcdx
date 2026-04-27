@@ -32,6 +32,7 @@ import {
   AUTONOMY_CHECK_PROMPT,
   EXECUTION_PLAN_PROMPT,
   FILE_GENERATION_PROMPT,
+  INPUT_INTENT_REVIEW_PROMPT,
   PLANNER_PROMPT,
   PM_PROMPT,
   REVIEW_PROMPT,
@@ -48,6 +49,25 @@ import { createId } from "../utils/id.js";
 import { nowIso } from "../utils/time.js";
 import { WorkspaceService } from "./workspace-service.js";
 import { CommandRunner, type CommandResult } from "./command-runner.js";
+
+interface UserIntentPayload {
+  status: string;
+  intent: string;
+  confidence: number;
+  reasoning: string;
+  entities: {
+    language: string;
+    framework: string;
+    task: string;
+    project_context: string;
+    constraints: string;
+  },
+  next_action: {
+    agent: string;
+    prompt: string;
+  },
+  user_message: string;
+}
 
 interface SpecPayload {
   summary: string;
@@ -430,6 +450,7 @@ export class CodexCore extends EventEmitter {
     await this.persist();
 
     void this.startRun(run.id);
+    // void this.startPmRun(run.id);
     return this.requireRun(run.id);
   }
 
@@ -691,6 +712,53 @@ export class CodexCore extends EventEmitter {
     return dirty;
   }
 
+  private async startPmRun(runId: string): Promise<void> {
+    const run = this.requireRun(runId);
+    const project = this.requireProject(run.projectId);
+    const provider = run.providerId ? this.requireProvider(run.providerId) : undefined;
+    const model = run.model;
+    if (!provider || !model) {
+      throw new Error("Select a provider and model before starting a run.");
+    }
+    run.status = "running";
+    run.stage = "spec";
+    run.updatedAt = nowIso();
+    await this.persist();
+    try {
+      const contextBundle = await this.refreshProjectContext(run.projectId, "run-start");
+      this.attachContextArtifacts(run.id, contextBundle);
+      const contextInjection = this.buildContextInjection(run, contextBundle);
+
+      const userIntent = await this.providers.generateJson<UserIntentPayload>(
+        provider,
+        model,
+        INPUT_INTENT_REVIEW_PROMPT,
+        // run.goal
+        // `${run.goal}\n${contextInjection}`
+        JSON.stringify({
+          goal: run.goal,
+          context: JSON.parse(contextInjection)
+        })
+      );
+      this.pushDetailedEvent(run.id, "pm", "decision", "", [
+        `status: ${userIntent.status}`,
+        `User Message: ${userIntent.user_message}`,
+        `Intent: ${userIntent.intent}`,
+        `Reasoning: ${userIntent.reasoning}`,
+        `Next agent: ${userIntent.next_action?.agent ?? "none"}`,
+        `Next prompt: ${userIntent.next_action?.prompt ?? "none"}`,
+        `Confidence: ${userIntent.confidence}`,
+        `Entities: ${JSON.stringify(userIntent.entities)}`
+      ]);
+      run.stage = "done";
+      run.status = "done";
+      run.updatedAt = nowIso();
+      await this.persist();
+    } catch (error) {
+      await this.failRun(run.id, error);
+    }
+  }
+
   private async startRun(runId: string): Promise<void> {
     const run = this.requireRun(runId);
     const project = this.requireProject(run.projectId);
@@ -721,10 +789,11 @@ export class CodexCore extends EventEmitter {
         PM_PROMPT,
         JSON.stringify({
           goal: run.goal,
-          context: contextInjection
+          context: JSON.stringify(contextInjection)
         })
       );
       const normalizedSpec = normalizeSpecPayload(spec, run.goal);
+      // console.log("Generated specification:", normalizedSpec, "Original response:", spec);
       this.recordContractRepair(run.id, "Spec", spec, normalizedSpec);
       this.attachArtifact(run.id, "plan", "Spec", JSON.stringify(normalizedSpec, null, 2));
       this.pushDetailedEvent(run.id, "pm", "decision", "Specification ready.", [
@@ -736,7 +805,8 @@ export class CodexCore extends EventEmitter {
       run.stage = "architecture";
       run.updatedAt = nowIso();
       this.pushDetailedEvent(run.id, "architect", "status", "Designing the implementation architecture.", [
-        `Spec summary: ${normalizedSpec.summary}`
+        `${normalizedSpec.summary}`,
+        `Spec goals: ${normalizedSpec.goals}`,
       ]);
       await this.persist();
 
@@ -746,10 +816,11 @@ export class CodexCore extends EventEmitter {
         ARCHITECT_PROMPT,
         JSON.stringify({
           spec: normalizedSpec,
-          context: contextInjection
+          context: JSON.stringify(contextInjection)
         })
       );
       const normalizedArchitecture = normalizeArchitecturePayload(architecture);
+      // console.log("Generated architecture:", normalizedArchitecture, "Original response:", architecture);
       this.recordContractRepair(run.id, "Architecture", architecture, normalizedArchitecture);
       this.attachArtifact(run.id, "plan", "Architecture", JSON.stringify(normalizedArchitecture, null, 2));
       this.pushDetailedEvent(run.id, "architect", "decision", "Architecture drafted.", [
@@ -770,16 +841,27 @@ export class CodexCore extends EventEmitter {
         PLANNER_PROMPT,
         JSON.stringify({
           architecture: normalizedArchitecture,
-          context: contextInjection
+          context: JSON.parse(contextInjection)
         })
       );
       const normalizedPlanning = normalizePlanningPayload(planning, normalizedArchitecture);
       this.recordContractRepair(run.id, "Task Plan", planning, normalizedPlanning);
       this.attachArtifact(run.id, "plan", "Task Plan", JSON.stringify(normalizedPlanning, null, 2));
+      // this.pushDetailedEvent(run.id, "planner", "decision", "Execution plan ready.", [
+      //   `${normalizedPlanning.tasks.length} task${normalizedPlanning.tasks.length === 1 ? "" : "s"} planned`,
+      //   normalizedPlanning.milestones.length > 0 ? `Next milestone: ${normalizedPlanning.milestones[0]}` : null,
+      //   normalizedPlanning.validation.length > 0 ? `Validation focus: ${normalizedPlanning.validation[0]}` : null
+      // ]);
       this.pushDetailedEvent(run.id, "planner", "decision", "Execution plan ready.", [
-        `${normalizedPlanning.tasks.length} task${normalizedPlanning.tasks.length === 1 ? "" : "s"} planned`,
-        normalizedPlanning.milestones.length > 0 ? `Next milestone: ${normalizedPlanning.milestones[0]}` : null,
-        normalizedPlanning.validation.length > 0 ? `Validation focus: ${normalizedPlanning.validation[0]}` : null
+        ...normalizedPlanning.tasks.map((t, i) =>
+          `Task ${i + 1}: ${t}`
+        ),
+        normalizedPlanning.milestones.length > 0
+          ? `Next milestone: ${normalizedPlanning.milestones[0]}`
+          : null,
+        normalizedPlanning.validation.length > 0
+          ? `Validation focus: ${normalizedPlanning.validation[0]}`
+          : null
       ]);
 
       run.stage = "review";
@@ -797,7 +879,7 @@ export class CodexCore extends EventEmitter {
           spec: normalizedSpec,
           architecture: normalizedArchitecture,
           planning: normalizedPlanning,
-          context: contextInjection
+          context: JSON.stringify(contextInjection)
         })
       );
       const normalizedReview = normalizeReviewPayload(review);
@@ -937,7 +1019,7 @@ export class CodexCore extends EventEmitter {
         WORKSPACE_REVIEW_PROMPT,
         JSON.stringify({
           goal: run.goal,
-          context: contextInjection,
+          context: JSON.stringify(contextInjection),
           workspaceContext,
           diff: await this.safeCollectDiff(workspacePath)
         })
@@ -961,7 +1043,7 @@ export class CodexCore extends EventEmitter {
         architecture: this.findArtifactContent(run.id, "Architecture"),
         plan: this.findArtifactContent(run.id, "Task Plan"),
         checkpoints: this.findArtifactContent(run.id, "Execution Checkpoints"),
-        context: contextInjection,
+        context: JSON.stringify(contextInjection),
         workspaceContext,
         environment: buildExecutionEnvironment(),
         directive
@@ -1109,7 +1191,7 @@ export class CodexCore extends EventEmitter {
             architecture: this.findArtifactContent(run.id, "Architecture"),
             taskPlan: this.findArtifactContent(run.id, "Task Plan"),
             checkpoints: this.findArtifactContent(run.id, "Execution Checkpoints"),
-            context: contextInjection,
+            context: JSON.stringify(contextInjection),
             workspaceSummary: workspaceContext.slice(0, 12_000),
             existingContent: existingContent ? existingContent.slice(0, 12_000) : null
           })
@@ -1775,7 +1857,7 @@ export class CodexCore extends EventEmitter {
       },
       null,
       2
-    ).slice(0, 24_000);
+    );//.slice(0, 24000);
   }
 
   private readStructuredArtifact<T>(runId: string, label: string, normalizer: (value: Partial<T>) => T): T {
@@ -2411,7 +2493,7 @@ export class CodexCore extends EventEmitter {
             output: result.combined.slice(0, 8000)
           },
           analysis,
-          context: contextInjection,
+          context: JSON.stringify(contextInjection),
           workspaceContext: workspaceContext.slice(0, 12_000)
         })
       );
@@ -3390,31 +3472,161 @@ function normalizeAutonomyDecisionPayload(
 //   return normalized.length > 0 ? normalized.slice(0, 24) : fallback.slice(0, 24);
 // }
 
-function normalizeStringArray(value: unknown, fallback: string[] = []): string[] {
-  let inputArray: unknown[];
+// function normalizeStringArray(value: unknown, fallback: string[] = []): string[] {
+//   let inputArray: unknown[];
 
-  if (Array.isArray(value)) {
-    inputArray = value;
-  } else if (typeof value === "string") {
-    inputArray = [value];
-  }/* else if (typeof value === "string") {
-    inputArray = value.split(",");
-  }*/ else if (value != null) {
-    // optional: coerce primitives like number/boolean
-    inputArray = [String(value)];
-  } else {
-    inputArray = fallback;
+//   if (Array.isArray(value)) {
+//     inputArray = value;
+//   } else if (typeof value === "string") {
+//     inputArray = [value];
+//   } else if (value != null) {
+//     // optional: coerce primitives like number/boolean
+//     inputArray = [String(value)];
+//   } else {
+//     inputArray = fallback;
+//   }
+
+//   const normalized = inputArray
+//     .filter((entry): entry is string => typeof entry === "string")
+//     .map((entry) => entry.trim())
+//     .filter(Boolean);
+
+//   // console.warn("Normalized string array:", { normalized });
+//   // return normalized.length > 0
+//   //   ? normalized.slice(0, 24)
+//   //   : fallback.slice(0, 24);
+//   return normalized;
+// }
+
+// function normalizeStringArray(value: unknown, fallback: string[] = []): string[] {
+//   function stringifyIterative(input: unknown): string | null {
+//     if (input == null) return null;
+
+//     // Primitive fast-path
+//     if (typeof input === "string") return input;
+//     if (typeof input === "number" || typeof input === "boolean") {
+//       return String(input);
+//     }
+
+//     const stack: unknown[] = [input];
+//     const result: string[] = [];
+
+//     while (stack.length > 0) {
+//       const current = stack.pop();
+
+//       if (current == null) continue;
+
+//       if (typeof current === "string" || typeof current === "number" || typeof current === "boolean") {
+//         result.push(String(current));
+//         continue;
+//       }
+
+//       if (Array.isArray(current)) {
+//         // push in reverse to preserve order
+//         for (let i = current.length - 1; i >= 0; i--) {
+//           stack.push(current[i]);
+//         }
+//         continue;
+//       }
+
+//       if (typeof current === "object") {
+//         const obj = current as Record<string, unknown>;
+
+//         // Convert object to "key: value" pairs
+//         const entries = Object.entries(obj);
+//         console.warn("Normalizing object entry into string array:", { entries });
+
+//         for (let i = entries.length - 1; i >= 0; i--) {
+//           const [key, val] = entries[i];
+
+//           if (val == null) continue;
+
+//           if (typeof val === "object") {
+//             stack.push(`${key}:`);
+//             stack.push(val);
+//             console.warn("Stack:", { stack });
+//           } else {
+//             result.push(`${key}: ${String(val)}`);
+//             console.warn("Result:", { result }); 
+//           }
+//         }
+//         console.warn("Completed normalizing object into string array:", { result });
+//       }
+//     }
+
+//     return result.join(", ");
+//   }
+
+//   let inputArray: unknown[];
+
+//   if (Array.isArray(value)) {
+//     inputArray = value;
+//   } else if (value != null) {
+//     inputArray = [value];
+//   } else {
+//     inputArray = fallback;
+//   }
+
+//   const normalized = inputArray
+//     .map(stringifyIterative)
+//     .filter((entry): entry is string => typeof entry === "string")
+//     .map((entry) => entry.trim())
+//     .filter(Boolean);
+
+//   return normalized.length > 0 ? normalized : fallback;
+// }
+
+function normalizeStringArray(value: unknown, fallback: string[] = []): string[] {
+  function stringify(entry: unknown): string | null {
+    if (entry == null) return null;
+
+    if (typeof entry === "string") return entry;
+    if (typeof entry === "number" || typeof entry === "boolean") {
+      return String(entry);
+    }
+
+    if (Array.isArray(entry)) {
+      return entry
+        .map(stringify)
+        .filter(Boolean)
+        .join(", ");
+    }
+
+    if (typeof entry === "object") {
+      const obj = entry as Record<string, unknown>;
+
+      // 🔑 CRITICAL: preserve entry grouping
+      const parts: string[] = [];
+
+      for (const [key, val] of Object.entries(obj)) {
+        if (val == null) continue;
+
+        if (typeof val === "object") {
+          parts.push(`${key}: ${stringify(val)}`);
+        } else {
+          parts.push(`${key}: ${String(val)}`);
+        }
+      }
+
+      return parts.join(", ");
+    }
+
+    return null;
   }
 
+  const inputArray = Array.isArray(value)
+    ? value
+    : value != null
+      ? [value]
+      : fallback;
+
   const normalized = inputArray
-    .filter((entry): entry is string => typeof entry === "string")
-    .map((entry) => entry.trim())
+    .map(stringify)
+    .filter((v): v is string => typeof v === "string")
+    .map((v) => v.trim())
     .filter(Boolean);
 
-  // return normalized.length > 0
-  //   ? normalized.slice(0, 24)
-  //   : fallback.slice(0, 24);
-  return normalized;
+  return normalized.length > 0 ? normalized : fallback;
 }
 
 function buildFallbackRunSummary(
@@ -3816,8 +4028,14 @@ function formatDetailedMessage(headline: string, details: Array<string | null | 
   const normalizedDetails = details
     .map((detail) => detail?.trim())
     .filter((detail): detail is string => Boolean(detail));
-
-  return [headline.trim(), ...normalizedDetails.map((detail) => `- ${detail}`)].join("\n");
+  const headlineTxt = headline.trim();
+  if (!headlineTxt) {
+    return normalizedDetails.join("\n");
+  }
+  // if (normalizedDetails.length > 1) {
+  //   return [headlineTxt, ...normalizedDetails.map((detail) => `- ${detail}`)].join("\n");
+  // }
+  return [headlineTxt, ...normalizedDetails].join("\n");
 }
 
 function compactList(items: string[], limit: number): string {
