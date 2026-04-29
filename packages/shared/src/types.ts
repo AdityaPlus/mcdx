@@ -363,7 +363,7 @@ export interface CreateThreadInput {
 export interface CreateRunInput {
   threadId: string;
   goal: string;
-  mode: RunMode;
+  mode?: RunMode;
   providerId?: string;
   model?: string;
 }

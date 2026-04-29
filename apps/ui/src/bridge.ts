@@ -178,8 +178,8 @@ function createMockApi(): DesktopApi {
           snapshot.threads.find((thread) => thread.id === input.threadId)?.projectId ||
           "project_demo",
         goal: input.goal,
-        mode: input.mode,
-        stage: "planning",
+        mode: input.mode || "code",
+        stage: "intake",
         status: "running",
         providerId: input.providerId,
         model: input.model || snapshot.settings.defaultModel,

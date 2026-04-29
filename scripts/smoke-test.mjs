@@ -98,6 +98,35 @@ try {
 }
 
 function buildModelResponse(system, user) {
+  if (system.includes("software engineering request orchestrator")) {
+    return JSON.stringify({
+      status: "ok",
+      intent: "code_generation",
+      confidence: 0.97,
+      reasoning: "User wants a new calculator app implemented in the current workspace.",
+      entities: {
+        language: "JavaScript",
+        framework: "",
+        task: "build calculator app",
+        project_context: "",
+        constraints: ""
+      },
+      next_action: {
+        agent: "coder_agent",
+        prompt: "Build an advanced calculator app in the current project workspace. Create the files needed for a working first version and keep it dependency-free."
+      },
+      user_message: "I’m preparing a focused implementation plan and will build the requested calculator app directly in the selected project."
+    });
+  }
+
+  if (system.includes("execution-planning agent")) {
+    return JSON.stringify({
+      tasks: ["Create calculator engine", "Add browser entry point", "Write usage documentation"],
+      milestones: ["Dependency-free calculator scaffold ready"],
+      validation: ["Open index.html and verify calculator logic is available"]
+    });
+  }
+
   if (system.includes("software specification")) {
     return JSON.stringify({
       summary: "Build an advanced calculator app.",

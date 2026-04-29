@@ -14,7 +14,6 @@ import type {
 import { bridgeMode, desktopApi } from "./bridge";
 import "./styles.css";
 
-type RunMode = "ask" | "code" | "review";
 type PanelKey = "workspace" | "providers" | "approvals" | "artifacts" | null;
 
 const emptySnapshot: Snapshot = {
@@ -55,28 +54,24 @@ const suggestionCards: Array<{
   title: string;
   body: string;
   goal: string;
-  mode: RunMode;
   icon: "build" | "write" | "plan";
 }> = [
     {
       title: "Build an advanced calculator app",
       body: "Create a polished desktop-ready calculator with keyboard shortcuts and tests.",
       goal: "Build an advanced calculator app with a polished interface, keyboard shortcuts, history, and tests.",
-      mode: "code",
       icon: "build"
     },
     {
       title: "Summarize this workspace",
       body: "Read the repo, explain the architecture, and produce a clean implementation brief.",
       goal: "Analyze this workspace and write a concise implementation brief with architecture, hotspots, and next steps.",
-      mode: "ask",
       icon: "write"
     },
     {
       title: "Create a build plan",
       body: "Break a feature into milestones, files, risks, and validation steps before coding.",
       goal: "Create a practical implementation plan for the next major feature in this workspace.",
-      mode: "review",
       icon: "plan"
     }
   ];
@@ -89,7 +84,6 @@ export default function App() {
   const [workspacePath, setWorkspacePath] = useState("");
   const [threadTitle, setThreadTitle] = useState("");
   const [goal, setGoal] = useState("");
-  const [runMode, setRunMode] = useState<RunMode>("code");
   const [selectedProviderId, setSelectedProviderId] = useState("");
   const [selectedModel, setSelectedModel] = useState("");
   const [providerForm, setProviderForm] = useState({
@@ -445,7 +439,6 @@ export default function App() {
       await desktopApi.createRun({
         threadId: thread.id,
         goal,
-        mode: runMode,
         providerId: selectedProviderId || undefined,
         model: effectiveModel
       });
@@ -680,9 +673,8 @@ export default function App() {
     setStatusMessage("Composer is ready to start a fresh thread.");
   }
 
-  function applySuggestion(goalText: string, nextMode: RunMode) {
+  function applySuggestion(goalText: string) {
     setGoal(goalText);
-    setRunMode(nextMode);
   }
 
   function handleStageScroll(event: UIEvent<HTMLDivElement>) {
@@ -1028,15 +1020,6 @@ export default function App() {
                         Default
                       </option>
                     )}
-                  </select>
-                </label>
-
-                <label className="composer-select composer-select-mode">
-                  <EditIcon />
-                  <select value={runMode} onChange={(event) => setRunMode(event.target.value as RunMode)}>
-                    <option value="ask">Ask</option>
-                    <option value="code">Code</option>
-                    <option value="review">Review</option>
                   </select>
                 </label>
 
@@ -1525,7 +1508,7 @@ function getProjectActivityTime(projectId: string, snapshot: Snapshot): number {
   return Math.max(Date.parse(project?.updatedAt || "0"), ...threadTimes, 0);
 }
 
-function humanizeMode(mode: RunMode): string {
+function humanizeMode(mode: Run["mode"]): string {
   if (mode === "ask") {
     return "Ask";
   }

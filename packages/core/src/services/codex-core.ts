@@ -28,22 +28,25 @@ import type {
   ThreadMemory
 } from "@mcodex/shared";
 import {
+  ACTION_PLAN_PROMPT,
   ARCHITECT_PROMPT,
   AUTONOMY_CHECK_PROMPT,
+  EXPLAINER_PROMPT,
   EXECUTION_PLAN_PROMPT,
   FILE_GENERATION_PROMPT,
   INPUT_INTENT_REVIEW_PROMPT,
   PLANNER_PROMPT,
   PM_PROMPT,
+  PROJECT_REPORT_PROMPT,
   REVIEW_PROMPT,
   RUN_SUMMARY_PROMPT,
   SELF_HEAL_PROMPT,
+  TEST_REPORT_PROMPT,
   WORKSPACE_REVIEW_PROMPT
 } from "../prompts.js";
 import { createDefaultState } from "../store/default-state.js";
 import { FileStateStore } from "../store/file-state-store.js";
 import { ProviderRegistry } from "./provider-registry.js";
-import { WorktreeManager } from "./worktree-manager.js";
 import { detectPythonPath } from "./python-path.js";
 import { createId } from "../utils/id.js";
 import { nowIso } from "../utils/time.js";
@@ -159,6 +162,42 @@ interface QualityCommandResult {
   analysis: CommandAnalysis;
 }
 
+interface EnvironmentToolSnapshot {
+  name: string;
+  available: boolean;
+  version: string;
+  location: string;
+}
+
+interface EnvironmentSnapshotPayload {
+  workspacePath: string;
+  platform: string;
+  shell: string;
+  pythonPath: string;
+  manifests: string[];
+  tools: EnvironmentToolSnapshot[];
+  capturedAt: string;
+}
+
+interface TestReportPayload {
+  summary: string;
+  overallStatus: "pass" | "issues" | "blocked";
+  commandsRun: Array<{
+    command: string;
+    success: boolean;
+    summary: string;
+    exitCode: number | null;
+  }>;
+  issues: Array<{
+    severity: "high" | "medium" | "low";
+    file: string;
+    issue: string;
+    evidence: string;
+    recommendation: string;
+  }>;
+  recommendations: string[];
+}
+
 interface AlignmentReport {
   summary: string;
   matchedTasks: Array<{
@@ -193,14 +232,12 @@ export class CodexCore extends EventEmitter {
   private state = createDefaultState("");
   private readonly store: FileStateStore;
   private readonly providers = new ProviderRegistry();
-  private readonly worktrees: WorktreeManager;
   private readonly workspace = new WorkspaceService();
   private readonly commands = new CommandRunner();
 
   constructor(private readonly dataDir: string) {
     super();
     this.store = new FileStateStore(dataDir);
-    this.worktrees = new WorktreeManager(dataDir);
   }
 
   static async create(dataDir: string): Promise<CodexCore> {
@@ -421,7 +458,7 @@ export class CodexCore extends EventEmitter {
       threadId: thread.id,
       projectId: project.id,
       goal: input.goal.trim(),
-      mode: input.mode,
+      mode: input.mode ?? "code",
       stage: "intake",
       status: "queued",
       providerId: provider?.id,
@@ -714,7 +751,7 @@ export class CodexCore extends EventEmitter {
 
   private async startPmRun(runId: string): Promise<void> {
     const run = this.requireRun(runId);
-    // const project = this.requireProject(run.projectId);
+    const project = this.requireProject(run.projectId);
     const provider = run.providerId ? this.requireProvider(run.providerId) : undefined;
     const model = run.model;
     if (!provider || !model) {
@@ -723,13 +760,17 @@ export class CodexCore extends EventEmitter {
     run.status = "running";
     run.stage = "intake";
     run.updatedAt = nowIso();
+    this.pushDetailedEvent(run.id, "pm", "status", "Reviewing the request and selecting the best agent pipeline.", [
+      `Goal: ${summarizeIntent(run.goal)}`
+    ]);
     await this.persist();
     try {
+      await this.captureEnvironmentSnapshot(run, project.workspacePath);
       const contextBundle = await this.refreshProjectContext(run.projectId, "run-start");
       this.attachContextArtifacts(run.id, contextBundle);
       const contextInjection = this.buildContextInjection(run, contextBundle);
 
-      const userIntent = await this.providers.generateJson<UserIntentPayload>(
+      const rawIntent = await this.providers.generateJson<UserIntentPayload>(
         provider,
         model,
         INPUT_INTENT_REVIEW_PROMPT,
@@ -738,583 +779,783 @@ export class CodexCore extends EventEmitter {
           context: JSON.parse(contextInjection)
         })
       );
-      // this.pushDetailedEvent(run.id, "pm", "decision", "", [
-      //   `status: ${userIntent.status}`,
-      //   `User Message: ${userIntent.user_message}`,
-      //   `Intent: ${userIntent.intent}`,
-      //   `Reasoning: ${userIntent.reasoning}`,
-      //   `Next agent: ${userIntent.next_action?.agent ?? "none"}`,
-      //   `Next prompt: ${userIntent.next_action?.prompt ?? "none"}`,
-      //   `Confidence: ${userIntent.confidence}`,
-      //   `Entities: ${JSON.stringify(userIntent.entities)}`
-      // ]);
+
+      const allowedAgents = new Set([
+        "debugger_agent",
+        "explainer_agent",
+        "architect_agent",
+        "review_agent",
+        "test_agent",
+        "devops_agent",
+        "project_agent",
+        "router_fallback"
+      ]);
+      const agent = allowedAgents.has(rawIntent.next_action?.agent ?? "")
+        ? rawIntent.next_action.agent
+        : "router_fallback";
+      const userIntent: UserIntentPayload = {
+        status: typeof rawIntent.status === "string" && rawIntent.status.trim().length > 0
+          ? rawIntent.status.trim()
+          : "accepted",
+        intent: typeof rawIntent.intent === "string" && rawIntent.intent.trim().length > 0
+          ? rawIntent.intent.trim()
+          : "project_query",
+        confidence: typeof rawIntent.confidence === "number" ? rawIntent.confidence : 0.5,
+        reasoning: typeof rawIntent.reasoning === "string" ? rawIntent.reasoning.trim() : "",
+        entities: {
+          language: typeof rawIntent.entities?.language === "string" ? rawIntent.entities.language.trim() : "",
+          framework: typeof rawIntent.entities?.framework === "string" ? rawIntent.entities.framework.trim() : "",
+          task: typeof rawIntent.entities?.task === "string" ? rawIntent.entities.task.trim() : "",
+          project_context: typeof rawIntent.entities?.project_context === "string"
+            ? rawIntent.entities.project_context.trim()
+            : "",
+          constraints: typeof rawIntent.entities?.constraints === "string" ? rawIntent.entities.constraints.trim() : ""
+        },
+        next_action: {
+          agent,
+          prompt:
+            typeof rawIntent.next_action?.prompt === "string" && rawIntent.next_action.prompt.trim().length > 0
+              ? rawIntent.next_action.prompt.trim()
+              : run.goal
+        },
+        user_message:
+          typeof rawIntent.user_message === "string" && rawIntent.user_message.trim().length > 0
+            ? rawIntent.user_message.trim()
+            : run.goal
+      };
+      const agentBrief = userIntent.next_action.prompt || userIntent.user_message || run.goal;
+      run.mode = this.resolveRunModeForIntent(agent, userIntent.intent, agentBrief);
+      run.updatedAt = nowIso();
+      this.attachArtifact(run.id, "plan", "Intent Routing", JSON.stringify(userIntent, null, 2));
+      this.attachArtifact(run.id, "note", "Agent Brief", agentBrief);
+      this.pushDetailedEvent(run.id, "pm", "decision", "Intent routing completed.", [
+        `Intent: ${userIntent.intent}`,
+        `Agent: ${agent}`,
+        `Mode: ${run.mode}`,
+        userIntent.reasoning ? `Why: ${userIntent.reasoning}` : null,
+        `Confidence: ${Math.round(Math.min(Math.max(userIntent.confidence, 0), 1) * 100)}%`,
+        `Brief: ${summarizeIntent(agentBrief)}`
+      ]);
+      await this.persist();
+
+      const normalizedIntent = userIntent.intent.toLowerCase();
+      const normalizedStatus = userIntent.status.toLowerCase();
+      if (normalizedIntent === "out_of_scope" || normalizedStatus.includes("reject")) {
+        await this.completeInformationalRun(
+          run.id,
+          "Router Response",
+          userIntent.user_message || "This desktop app only handles software-development requests.",
+          "Request stopped at intake.",
+          [
+            userIntent.user_message || "This desktop app only handles software-development requests.",
+            userIntent.reasoning || null
+          ]
+        );
+        return;
+      }
+
+      if (normalizedIntent === "greetings" && agent === "router_fallback") {
+        await this.completeInformationalRun(
+          run.id,
+          "Router Response",
+          "Hello. Ask me to build, modify, debug, review, explain, or plan software in this workspace.",
+          "Greeting handled without starting a build run.",
+          [
+            "Ready for code changes, debugging, reviews, architecture, or project analysis."
+          ]
+        );
+        return;
+      }
+
       this.pushDetailedEvent(run.id, "system", "goal", "", [
         userIntent.user_message
       ]);
-      switch (userIntent.next_action?.agent ?? "router_fallback") {
-        case "coder_agent":
-          this.codeRun(run.id);
-          break;
+
+      switch (agent) {
+        // case "coder_agent":
+        //   await this.codeRun(run.id);
+        //   break;
 
         case "debugger_agent":
-          this.debugRun(run.id);
+          await this.debugRun(run.id);
           break;
 
         case "explainer_agent":
-          this.explainRun(run.id);
+          await this.explainRun(run.id);
           break;
 
         case "architect_agent":
-          this.architectRun(run.id);
+          await this.architectRun(run.id);
           break;
 
         case "review_agent":
-          this.reviewRun(run.id);
+          await this.reviewRun(run.id);
           break;
 
         case "test_agent":
-          this.testRun(run.id);
+          await this.testRun(run.id);
           break;
 
         case "devops_agent":
-          this.devopsRun(run.id);
+          await this.devopsRun(run.id);
           break;
 
         case "project_agent":
-          this.projectRun(run.id);
+          await this.projectRun(run.id);
           break;
 
         case "router_fallback":
-          this.routerFallbackRun(run.id);
+          await this.routerFallbackRun(run.id);
           break;
 
         default:
-          throw new Error(`Unrecognized agent directive: ${userIntent.next_action.agent}`);
+          throw new Error(`Unrecognized agent directive: ${agent}`);
       }
-      run.stage = "done";
-      run.status = "done";
-      run.updatedAt = nowIso();
-      await this.persist();
     } catch (error) {
       await this.failRun(run.id, error);
     }
   }
 
   private async codeRun(runId: string): Promise<void> {
-    // Implementation for code run
+    const run = this.requireRun(runId);
+    run.mode = "code";
+    run.status = "running";
+    run.stage = "planning";
+    run.updatedAt = nowIso();
+    this.pushDetailedEvent(run.id, "worker", "status", "Coder pipeline selected.", [
+      "Planning only the concrete workspace changes required for this request."
+    ]);
+    await this.persist();
+    await this.runActionAgent(runId, "coder_agent", "Generate and apply the requested project changes.");
   }
 
   private async debugRun(runId: string): Promise<void> {
-    // Implementation for debug run
+    const run = this.requireRun(runId);
+    run.mode = "code";
+    run.status = "running";
+    run.stage = "review";
+    run.updatedAt = nowIso();
+    this.pushDetailedEvent(run.id, "worker", "status", "Debugger pipeline selected.", [
+      "Reproducing failures, diagnosing the root cause, and preparing a targeted fix."
+    ]);
+    await this.persist();
+    await this.runDebugAgent(runId);
   }
 
   private async explainRun(runId: string): Promise<void> {
-    // Implementation for explain run
+    const run = this.requireRun(runId);
+    const project = this.requireProject(run.projectId);
+    const provider = run.providerId ? this.requireProvider(run.providerId) : undefined;
+    const model = run.model;
+
+    if (!provider || !model) {
+      throw new Error("Select a provider and model before starting an explanation run.");
+    }
+
+    run.mode = "ask";
+    run.status = "running";
+    run.stage = "review";
+    run.updatedAt = nowIso();
+    this.pushDetailedEvent(run.id, "critic", "status", "Explainer pipeline selected.", [
+      "Analyzing the current project context and relevant files."
+    ]);
+    await this.persist();
+
+    const contextBundle = await this.refreshProjectContext(run.projectId, "explain-run");
+    this.attachContextArtifacts(run.id, contextBundle);
+    const contextInjection = this.buildContextInjection(run, contextBundle);
+    const workspaceContext = await this.buildTaskWorkspaceContext(
+      run,
+      project.workspacePath,
+      contextBundle,
+      normalizePlanningPayload({}),
+      {
+        reason: "Answer the current question with project-aware context.",
+        focusTasks: [],
+        source: "initial"
+      }
+    );
+    this.attachArtifact(run.id, "note", "Workspace Context", workspaceContext);
+
+    const explanation = await this.providers.generateText(
+      provider,
+      model,
+      EXPLAINER_PROMPT,
+      JSON.stringify({
+        question: this.getEffectiveRunGoal(run),
+        context: JSON.parse(contextInjection),
+        workspaceContext
+      })
+    );
+    const preview = explanation
+      .split(/\r?\n/)
+      .map((line) => line.trim())
+      .filter(Boolean)
+      .slice(0, 4);
+
+    await this.completeInformationalRun(run.id, "Explanation", explanation, "Explanation prepared.", [
+      ...preview,
+      preview.length === 0 ? "The full explanation is available in the artifacts panel." : null
+    ]);
   }
 
   private async architectRun(runId: string): Promise<void> {
     const run = this.requireRun(runId);
-    // const project = this.requireProject(run.projectId);
-    const provider = run.providerId ? this.requireProvider(run.providerId) : undefined;
-    const model = run.model;
-
-    try {
-      if (!provider || !model) {
-        throw new Error("Select a provider and model before starting a run.");
-      }
-      const contextBundle = await this.refreshProjectContext(run.projectId, "run-start");
-      this.attachContextArtifacts(run.id, contextBundle);
-      const contextInjection = this.buildContextInjection(run, contextBundle);
-      const architecture = await this.providers.generateJson<ArchitecturePayload>(
-        provider,
-        model,
-        ARCHITECT_PROMPT,
-        JSON.stringify({
-          // spec: normalizedSpec,
-          spec: "normalizedSpec",
-          context: JSON.parse(contextInjection)
-        })
-      );
-      const normalizedArchitecture = normalizeArchitecturePayload(architecture);
-      // console.log("Generated architecture:", normalizedArchitecture, "Original response:", architecture);
-      this.recordContractRepair(run.id, "Architecture", architecture, normalizedArchitecture);
-      this.attachArtifact(run.id, "plan", "Architecture", JSON.stringify(normalizedArchitecture, null, 2));
-      this.pushDetailedEvent(run.id, "architect", "decision", "Architecture drafted.", [
-        `${normalizedArchitecture.components.length} component${normalizedArchitecture.components.length === 1 ? "" : "s"} outlined`,
-        normalizedArchitecture.risks.length > 0 ? `Key risk: ${normalizedArchitecture.risks[0]}` : "No major risks were reported."
-      ]);
-
-      run.stage = "planning";
-      run.updatedAt = nowIso();
-      this.pushDetailedEvent(run.id, "planner", "status", "Breaking the architecture into execution tasks.", [
-        `${normalizedArchitecture.components.length} component${normalizedArchitecture.components.length === 1 ? "" : "s"} will be sequenced`
-      ]);
-      await this.persist();
-
-      const planning = await this.providers.generateJson<PlanningPayload>(
-        provider,
-        model,
-        PLANNER_PROMPT,
-        JSON.stringify({
-          architecture: normalizedArchitecture,
-          context: JSON.parse(contextInjection)
-        })
-      );
-      const normalizedPlanning = normalizePlanningPayload(planning, normalizedArchitecture);
-      this.recordContractRepair(run.id, "Task Plan", planning, normalizedPlanning);
-      this.attachArtifact(run.id, "plan", "Task Plan", JSON.stringify(normalizedPlanning, null, 2));
-      // this.pushDetailedEvent(run.id, "planner", "decision", "Execution plan ready.", [
-      //   `${normalizedPlanning.tasks.length} task${normalizedPlanning.tasks.length === 1 ? "" : "s"} planned`,
-      //   normalizedPlanning.milestones.length > 0 ? `Next milestone: ${normalizedPlanning.milestones[0]}` : null,
-      //   normalizedPlanning.validation.length > 0 ? `Validation focus: ${normalizedPlanning.validation[0]}` : null
-      // ]);
-      this.pushDetailedEvent(run.id, "planner", "decision", "Execution plan ready.", [
-        ...normalizedPlanning.tasks.map((t, i) =>
-          `Task ${i + 1}: ${t}`
-        ),
-        normalizedPlanning.milestones.length > 0
-          ? `Next milestone: ${normalizedPlanning.milestones[0]}`
-          : null,
-        normalizedPlanning.validation.length > 0
-          ? `Validation focus: ${normalizedPlanning.validation[0]}`
-          : null
-      ]);
-
-      run.stage = "review";
-      run.updatedAt = nowIso();
-      this.pushDetailedEvent(run.id, "critic", "status", "Reviewing the plan for risks and checkpoints.", [
-        "Looking for missing approvals, test focus, and caution areas."
-      ]);
-      await this.persist();
-    } catch (error) {
-      await this.failRun(run.id, error);
-    }
+    run.mode = "ask";
+    run.status = "running";
+    run.stage = "architecture";
+    run.updatedAt = nowIso();
+    this.pushDetailedEvent(run.id, "architect", "status", "Architecture pipeline selected.", [
+      "Generating a design report with specification, architecture, execution plan, and key risks."
+    ]);
+    await this.persist();
+    await this.runArchitectureReport(runId);
   }
 
   private async reviewRun(runId: string): Promise<void> {
     const run = this.requireRun(runId);
-    const project = this.requireProject(run.projectId);
-    const provider = run.providerId ? this.requireProvider(run.providerId) : undefined;
-    const model = run.model;
-    try {
-      if (!provider || !model) {
-        throw new Error("Select a provider and model before starting a review.");
-      }
-      const review = await this.providers.generateJson<ReviewPayload>(
-        provider,
-        model,
-        REVIEW_PROMPT,
-        JSON.stringify({
-          spec: "normalizedSpec",
-          architecture: "normalizedArchitecture",
-          planning: "normalizedPlanning",
-          context: JSON.parse("contextInjection")
-        })
-      );
-      const normalizedReview = normalizeReviewPayload(review);
-      this.recordContractRepair(run.id, "Execution Checkpoints", review, normalizedReview);
-      this.attachArtifact(run.id, "note", "Execution Checkpoints", JSON.stringify(normalizedReview, null, 2));
-      this.integrateCriticFeedback(run, normalizedReview);
-      this.pushDetailedEvent(run.id, "critic", "decision", "Checkpoints prepared.", [
-        `${normalizedReview.approvals.length} approval checkpoint${normalizedReview.approvals.length === 1 ? "" : "s"}`,
-        normalizedReview.testFocus.length > 0 ? `Test focus: ${normalizedReview.testFocus[0]}` : null,
-        normalizedReview.cautions.length > 0 ? `Main caution: ${normalizedReview.cautions[0]}` : null
-      ]);
-
-      run.stage = "execution";
-      run.updatedAt = nowIso();
-      this.pushDetailedEvent(run.id, "worker", "status", "Preparing the execution workspace.", [
-        `Workspace: ${project.workspacePath}`,
-        provider ? `Provider: ${provider.label}` : null,
-        model ? `Model: ${model}` : null
-      ]);
-      await this.persist();
-    } catch (error) {
-      await this.failRun(run.id, error);
-    }
+    run.mode = "review";
+    run.status = "running";
+    run.stage = "review";
+    run.updatedAt = nowIso();
+    this.pushDetailedEvent(run.id, "critic", "status", "Review pipeline selected.", [
+      "Analyzing the workspace and producing review findings without modifying files."
+    ]);
+    await this.persist();
+    await this.runWorkspaceReviewReport(runId);
   }
 
   private async testRun(runId: string): Promise<void> {
-    // Implementation for test run
+    const run = this.requireRun(runId);
+    run.mode = "review";
+    run.status = "running";
+    run.stage = "qa";
+    run.updatedAt = nowIso();
+    this.pushDetailedEvent(run.id, "qa", "status", "Test pipeline selected.", [
+      "Running a detailed validation audit and preparing an issues report without auto-fixing code."
+    ]);
+    await this.persist();
+    await this.runTestingAudit(runId);
   }
 
   private async devopsRun(runId: string): Promise<void> {
-    // Implementation for devops run
+    const run = this.requireRun(runId);
+    run.mode = "code";
+    run.status = "running";
+    run.stage = "planning";
+    run.updatedAt = nowIso();
+    this.pushDetailedEvent(run.id, "worker", "status", "DevOps pipeline selected.", [
+      "Planning environment, workflow, or infrastructure changes directly in the selected project."
+    ]);
+    await this.persist();
+    await this.runActionAgent(runId, "devops_agent", "Apply the requested DevOps or workflow changes.");
   }
 
   private async projectRun(runId: string): Promise<void> {
-    // Implementation for project run
+    const run = this.requireRun(runId);
+    run.status = "running";
+    run.updatedAt = nowIso();
+    this.pushDetailedEvent(run.id, "pm", "status", "Project-context pipeline selected.", [
+      run.mode === "ask"
+        ? "Preparing a project-specific report without touching files."
+        : "Planning project-aware modifications directly in the selected workspace."
+    ]);
+    await this.persist();
+
+    if (run.mode === "ask") {
+      await this.runProjectReport(runId);
+      return;
+    }
+
+    await this.runActionAgent(runId, "project_agent", "Modify the existing project according to the routed request.");
   }
 
   private async routerFallbackRun(runId: string): Promise<void> {
-    // Implementation for router fallback run
+    const run = this.requireRun(runId);
+    run.mode = "ask";
+    run.status = "running";
+    run.stage = "review";
+    run.updatedAt = nowIso();
+    this.pushDetailedEvent(run.id, "pm", "status", "Fallback pipeline selected.", [
+      "The request was ambiguous, so the system will respond conservatively with an analysis report instead of changing files."
+    ]);
+    await this.persist();
+    await this.runFallbackReport(runId);
   }
 
-  private async executeRun(runId: string, directive: ExecutionDirective): Promise<void> {
-    // Implementation for executing the run based on the planned tasks and checkpoints
+  private async runActionAgent(
+    runId: string,
+    agent: UserIntentPayload["next_action"]["agent"],
+    executionReason: string,
+    options?: {
+      diagnostics?: QualityCommandResult[];
+      extraFocus?: string[];
+      refreshReason?: string;
+    }
+  ): Promise<void> {
     const run = this.requireRun(runId);
     const project = this.requireProject(run.projectId);
-    const lease = await this.worktrees.prepareLease(project, run.id);
     const provider = run.providerId ? this.requireProvider(run.providerId) : undefined;
     const model = run.model;
-    const workspacePath = this.getWorkspacePathForRun(run);
 
-    try {
-      if (!provider || !model) {
-        throw new Error("Execution requires a configured provider and model.");
+    if (!provider || !model) {
+      throw new Error("Select a provider and model before starting an execution run.");
+    }
+
+    const workspacePath = project.workspacePath;
+    const contextBundle = await this.refreshProjectContext(run.projectId, options?.refreshReason || agent, workspacePath);
+    this.attachContextArtifacts(run.id, contextBundle);
+    const contextInjection = this.buildContextInjection(run, contextBundle);
+    const environment = this.getEnvironmentSnapshot(run.id) || await this.captureEnvironmentSnapshot(run, workspacePath);
+    const seedPlanning = normalizePlanningPayload({
+      tasks: [this.getEffectiveRunGoal(run)],
+      validation: options?.extraFocus || []
+    });
+    const workspaceContext = await this.buildTaskWorkspaceContext(
+      run,
+      workspacePath,
+      contextBundle,
+      seedPlanning,
+      {
+        reason: executionReason,
+        focusTasks: options?.extraFocus || [],
+        source: "initial"
       }
+    );
 
-      this.state.leases.unshift(lease);
-      run.leaseId = lease.id;
-      run.status = "running";
-      run.stage = "execution";
-      run.updatedAt = nowIso();
-      this.pushDetailedEvent(run.id, "worker", "status", "", ["Inspecting the workspace and gathering focused context."]);
-      await this.persist();
+    this.attachArtifact(run.id, "note", "Workspace Context", workspaceContext);
 
-      const planning = this.readStructuredArtifact<PlanningPayload>(
-        run.id,
-        "Task Plan",
-        normalizePlanningPayload
-      );
-      const contextBundle = await this.refreshProjectContext(run.projectId, "execution-plan", workspacePath);
-      this.attachContextArtifacts(run.id, contextBundle);
-      const contextInjection = this.buildContextInjection(run, contextBundle);
-      const workspaceContext = await this.buildTaskWorkspaceContext(
-        run,
-        workspacePath,
-        contextBundle,
-        planning,
-        directive
-      );
-      this.attachArtifact(run.id, "note", "Workspace Context", workspaceContext);
-      this.attachArtifact(run.id, "plan", "Execution Focus", JSON.stringify(directive, null, 2));
-      this.pushDetailedEvent(run.id, "worker", "decision", "Context package prepared for execution.", [
-        `${contextBundle.fileInsights.length} file insight${contextBundle.fileInsights.length === 1 ? "" : "s"} available`,
-        `${contextBundle.update.changedFiles.length} changed file${contextBundle.update.changedFiles.length === 1 ? "" : "s"} detected since the last context refresh`,
-        `Files: ${compactList(contextBundle.context.keyFiles, contextBundle.context.keyFiles.length)}`
-      ]);
+    const planningPayload = await this.providers.generateJson<PlanningPayload>(
+      provider,
+      model,
+      ACTION_PLAN_PROMPT,
+      JSON.stringify({
+        agent,
+        goal: this.getEffectiveRunGoal(run),
+        context: JSON.parse(contextInjection),
+        workspaceContext,
+        environment,
+        diagnostics: (options?.diagnostics || []).map((entry) => ({
+          command: entry.command,
+          reason: entry.reason,
+          success: entry.result.success,
+          exitCode: entry.result.code,
+          summary: entry.analysis.summary,
+          actionableInsights: entry.analysis.actionableInsights
+        }))
+      })
+    );
+    const normalizedPlanning = normalizePlanningPayload(planningPayload);
+    this.recordContractRepair(run.id, "Task Plan", planningPayload, normalizedPlanning);
+    this.attachArtifact(run.id, "plan", "Task Plan", JSON.stringify(normalizedPlanning, null, 2));
+    this.pushDetailedEvent(run.id, "planner", "decision", "Execution plan prepared for the routed task.", [
+      ...normalizedPlanning.tasks.slice(0, 6).map((task, index) => `Task ${index + 1}: ${task}`),
+      normalizedPlanning.validation[0] ? `Validation focus: ${normalizedPlanning.validation[0]}` : null
+    ]);
+    await this.persist();
 
-      const rawBlueprint = await this.providers.generateJson<ExecutionBlueprintPayload>(
-        provider,
-        model,
-        EXECUTION_PLAN_PROMPT,
-        JSON.stringify({
-          goal: run.goal,
-          spec: this.findArtifactContent(run.id, "Spec"),
-          architecture: this.findArtifactContent(run.id, "Architecture"),
-          plan: this.findArtifactContent(run.id, "Task Plan"),
-          checkpoints: this.findArtifactContent(run.id, "Execution Checkpoints"),
-          context: JSON.parse(contextInjection),
-          workspaceContext,
-          environment: buildExecutionEnvironment(),
-          directive
-        })
-      );
+    await this.executeRun(run.id, {
+      reason: executionReason,
+      focusTasks: [
+        ...normalizedPlanning.tasks.slice(0, 4),
+        ...(options?.extraFocus || [])
+      ].slice(0, 6),
+      source: "initial"
+    });
+  }
 
-      const blueprint = this.validateExecutionBlueprint(
-        run.id,
-        workspacePath,
-        normalizeExecutionBlueprint(rawBlueprint)
-      );
-      const alignment = this.evaluateAlignment(run, planning, blueprint, directive);
-      this.attachArtifact(run.id, "note", "Task Alignment", JSON.stringify(alignment, null, 2));
+  private async runDebugAgent(runId: string): Promise<void> {
+    const run = this.requireRun(runId);
+    const project = this.requireProject(run.projectId);
+    const workspacePath = project.workspacePath;
+    const diagnostics = await this.runContinuousQa(run, workspacePath);
+    const failedDiagnostic = diagnostics.find((entry) => !entry.result.success);
 
-      if (alignment.shouldReplan && directive.source !== "adaptive") {
-        this.pushDetailedEvent(run.id, "planner", "status", "Execution actions were weakly aligned, so the plan is being adjusted.", [
-          alignment.remainingTasks.length > 0 ? `Still uncovered: ${compactList(alignment.remainingTasks, alignment.remainingTasks.length)}` : null
+    if (failedDiagnostic) {
+      const toolingBlocker = this.getToolingBlocker(run.id, failedDiagnostic.command, failedDiagnostic.analysis);
+      if (toolingBlocker) {
+        await this.completeInformationalRun(run.id, "Debug Blocker", toolingBlocker, "Debugging blocked by a missing tool.", [
+          toolingBlocker,
+          "Install the missing tool, then retry the run."
         ]);
-        await this.executeRun(run.id, {
-          reason: "Replan because proposed actions were weakly aligned with the task plan.",
-          focusTasks: alignment.remainingTasks.slice(0, 4),
-          source: "adaptive"
-        });
         return;
       }
 
-      this.attachArtifact(run.id, "plan", "Execution Blueprint", JSON.stringify(blueprint, null, 2));
-      this.pushDetailedEvent(run.id, "worker", "decision", "Implementation blueprint is ready.", [
-        blueprint.summary || "The worker selected the next concrete implementation slice.",
-        `${blueprint.files.length} file change${blueprint.files.length === 1 ? "" : "s"} planned`,
-        `${blueprint.commands.length} command${blueprint.commands.length === 1 ? "" : "s"} queued`,
-        alignment.remainingTasks.length > 0 ? `Remaining focus: ${compactList(alignment.remainingTasks, alignment.remainingTasks.length)}` : null
-      ]);
-
-      const generatedFiles = await this.generateExecutionFiles(
-        run,
-        provider,
-        model,
-        workspacePath,
-        workspaceContext,
-        contextInjection,
-        blueprint.files
+      this.attachArtifact(
+        run.id,
+        "note",
+        "Debug Diagnostics",
+        JSON.stringify(
+          diagnostics.map((entry) => ({
+            command: entry.command,
+            success: entry.result.success,
+            summary: entry.analysis.summary,
+            actionableInsights: entry.analysis.actionableInsights
+          })),
+          null,
+          2
+        )
       );
-
-      if (generatedFiles.length > 0) {
-        const writePreview = await this.workspace.buildWritePreview(workspacePath, generatedFiles);
-        this.attachArtifact(run.id, "diff", "Proposed File Changes", writePreview);
-        this.pushEvent(
-          run.id,
-          "worker",
-          "decision",
-          formatDetailedMessage(`Prepared a diff preview for ${generatedFiles.length} file${generatedFiles.length === 1 ? "" : "s"}.`, [
-            `Files: ${compactList(generatedFiles.map((file) => file.path), generatedFiles.length)}`
-          ])
-        );
-      }
-
-      const sanitizedCommands = sanitizeExecutionCommands(blueprint.commands, generatedFiles);
-      if (sanitizedCommands.skipped.length > 0) {
-        this.attachArtifact(
-          run.id,
-          "note",
-          "Skipped Commands",
-          sanitizedCommands.skipped.join("\n")
-        );
-        this.pushDetailedEvent(
-          run.id,
-          "worker",
-          "log",
-          `Skipped ${sanitizedCommands.skipped.length} command${sanitizedCommands.skipped.length === 1 ? "" : "s"} that were unsafe or redundant.`,
-          sanitizedCommands.skipped.slice(0, 3)
-        );
-      }
-
-      const actions: QueuedAction[] = [
-        ...(generatedFiles.length > 0
-          ? [
-            {
-              kind: "write-batch" as const,
-              files: generatedFiles
-            }
-          ]
-          : []),
-        ...sanitizedCommands.commands.map<QueuedAction>((command) => ({
-          kind: "shell",
-          command: command.command,
-          reason: command.reason
-        }))
-      ];
-
-      this.attachArtifact(run.id, "plan", "Execution Queue", JSON.stringify(actions, null, 2));
-
-      if (actions.length === 0) {
-        throw new Error(
-          "The selected model did not return any executable file or command actions for this run."
-        );
-      }
-
-      run.status = "waiting_approval";
-      run.updatedAt = nowIso();
-      await this.persist();
-      await this.advanceExecutionQueue(run.id);
-
-    } catch (error) {
-      await this.failRun(run.id, error);
+      this.pushDetailedEvent(run.id, "worker", "decision", "Diagnostic failure reproduced.", [
+        `Command: ${failedDiagnostic.command}`,
+        failedDiagnostic.analysis.summary
+      ]);
+    } else if (diagnostics.length > 0) {
+      this.pushDetailedEvent(run.id, "worker", "log", "Diagnostics did not reproduce a failure automatically.", [
+        "Continuing with a focused debugging plan based on the request and current workspace state."
+      ]);
+    } else {
+      this.pushDetailedEvent(run.id, "worker", "log", "No automatic diagnostics were available for this workspace.", [
+        "Continuing with a focused debugging plan based on the request and current workspace state."
+      ]);
     }
+
+    await this.runActionAgent(run.id, "debugger_agent", "Fix the reproduced issue or the requested bug in the real project workspace.", {
+      diagnostics,
+      extraFocus: failedDiagnostic
+        ? [failedDiagnostic.command, failedDiagnostic.analysis.summary]
+        : ["Investigate the reported bug and validate the fix."],
+      refreshReason: "debug-plan"
+    });
+  }
+
+  private async runArchitectureReport(runId: string): Promise<void> {
+    const run = this.requireRun(runId);
+    const provider = run.providerId ? this.requireProvider(run.providerId) : undefined;
+    const model = run.model;
+
+    if (!provider || !model) {
+      throw new Error("Select a provider and model before starting an architecture run.");
+    }
+
+    const contextBundle = await this.refreshProjectContext(run.projectId, "architecture-report");
+    this.attachContextArtifacts(run.id, contextBundle);
+    const contextInjection = this.buildContextInjection(run, contextBundle);
+    const effectiveGoal = this.getEffectiveRunGoal(run);
+
+    run.stage = "spec";
+    run.updatedAt = nowIso();
+    this.pushDetailedEvent(run.id, "pm", "status", "Drafting a scoped specification for the requested design work.", [
+      summarizeIntent(effectiveGoal)
+    ]);
+    await this.persist();
+
+    const spec = await this.providers.generateJson<SpecPayload>(
+      provider,
+      model,
+      PM_PROMPT,
+      JSON.stringify({
+        goal: effectiveGoal,
+        context: JSON.parse(contextInjection)
+      })
+    );
+    const normalizedSpec = normalizeSpecPayload(spec, effectiveGoal);
+    this.recordContractRepair(run.id, "Spec", spec, normalizedSpec);
+    this.attachArtifact(run.id, "plan", "Spec", JSON.stringify(normalizedSpec, null, 2));
+
+    run.stage = "architecture";
+    run.updatedAt = nowIso();
+    this.pushDetailedEvent(run.id, "architect", "status", "Drafting the requested system architecture.", [
+      normalizedSpec.summary
+    ]);
+    await this.persist();
+
+    const architecture = await this.providers.generateJson<ArchitecturePayload>(
+      provider,
+      model,
+      ARCHITECT_PROMPT,
+      JSON.stringify({
+        spec: normalizedSpec,
+        context: JSON.parse(contextInjection)
+      })
+    );
+    const normalizedArchitecture = normalizeArchitecturePayload(architecture);
+    this.recordContractRepair(run.id, "Architecture", architecture, normalizedArchitecture);
+    this.attachArtifact(run.id, "plan", "Architecture", JSON.stringify(normalizedArchitecture, null, 2));
+
+    run.stage = "planning";
+    run.updatedAt = nowIso();
+    this.pushDetailedEvent(run.id, "planner", "status", "Turning the architecture into an execution plan.", [
+      normalizedArchitecture.rollout[0] || `${normalizedArchitecture.components.length} component(s) identified`
+    ]);
+    await this.persist();
+
+    const planning = await this.providers.generateJson<PlanningPayload>(
+      provider,
+      model,
+      PLANNER_PROMPT,
+      JSON.stringify({
+        architecture: normalizedArchitecture,
+        context: JSON.parse(contextInjection)
+      })
+    );
+    const normalizedPlanning = normalizePlanningPayload(planning, normalizedArchitecture);
+    this.recordContractRepair(run.id, "Task Plan", planning, normalizedPlanning);
+    this.attachArtifact(run.id, "plan", "Task Plan", JSON.stringify(normalizedPlanning, null, 2));
+
+    run.stage = "review";
+    run.updatedAt = nowIso();
+    this.pushDetailedEvent(run.id, "critic", "status", "Reviewing the design report for risk and validation focus.", [
+      normalizedPlanning.validation[0] || "Looking for important checkpoints and cautions."
+    ]);
+    await this.persist();
+
+    const review = await this.providers.generateJson<ReviewPayload>(
+      provider,
+      model,
+      REVIEW_PROMPT,
+      JSON.stringify({
+        spec: normalizedSpec,
+        architecture: normalizedArchitecture,
+        planning: normalizedPlanning,
+        context: JSON.parse(contextInjection)
+      })
+    );
+    const normalizedReview = normalizeReviewPayload(review);
+    this.recordContractRepair(run.id, "Execution Checkpoints", review, normalizedReview);
+    this.attachArtifact(run.id, "note", "Execution Checkpoints", JSON.stringify(normalizedReview, null, 2));
+    this.integrateCriticFeedback(run, normalizedReview);
+
+    const report = [
+      `# Design Report`,
+      ``,
+      `## Specification`,
+      normalizedSpec.summary,
+      ``,
+      `Goals:`,
+      ...normalizedSpec.goals.map((goal) => `- ${goal}`),
+      ``,
+      `## Architecture`,
+      ...normalizedArchitecture.components.map((component) => `- ${component}`),
+      normalizedArchitecture.dataFlow.length > 0 ? `` : null,
+      normalizedArchitecture.dataFlow.length > 0 ? `Data flow:` : null,
+      ...normalizedArchitecture.dataFlow.map((step) => `- ${step}`),
+      normalizedArchitecture.risks.length > 0 ? `` : null,
+      normalizedArchitecture.risks.length > 0 ? `Risks:` : null,
+      ...normalizedArchitecture.risks.map((risk) => `- ${risk}`),
+      ``,
+      `## Execution Plan`,
+      ...normalizedPlanning.tasks.map((task) => `- ${task}`),
+      normalizedPlanning.validation.length > 0 ? `` : null,
+      normalizedPlanning.validation.length > 0 ? `Validation:` : null,
+      ...normalizedPlanning.validation.map((item) => `- ${item}`),
+      normalizedReview.cautions.length > 0 ? `` : null,
+      normalizedReview.cautions.length > 0 ? `## Cautions` : null,
+      ...normalizedReview.cautions.map((item) => `- ${item}`)
+    ]
+      .filter((line): line is string => Boolean(line))
+      .join("\n");
+
+    await this.completeInformationalRun(run.id, "Design Report", report, "Architecture report prepared.", [
+      normalizedSpec.summary,
+      normalizedArchitecture.risks[0] ? `Primary risk: ${normalizedArchitecture.risks[0]}` : null,
+      normalizedPlanning.tasks[0] ? `First task: ${normalizedPlanning.tasks[0]}` : null
+    ]);
+  }
+
+  private async runWorkspaceReviewReport(runId: string): Promise<void> {
+    const run = this.requireRun(runId);
+    const project = this.requireProject(run.projectId);
+    const provider = run.providerId ? this.requireProvider(run.providerId) : undefined;
+    const model = run.model;
+
+    if (!provider || !model) {
+      throw new Error("Select a provider and model before starting a review run.");
+    }
+
+    const contextBundle = await this.refreshProjectContext(run.projectId, "workspace-review", project.workspacePath);
+    this.attachContextArtifacts(run.id, contextBundle);
+    const contextInjection = this.buildContextInjection(run, contextBundle);
+    const workspaceContext = await this.buildTaskWorkspaceContext(
+      run,
+      project.workspacePath,
+      contextBundle,
+      normalizePlanningPayload({
+        tasks: [this.getEffectiveRunGoal(run)]
+      }),
+      {
+        reason: "Review the current workspace and report issues only.",
+        focusTasks: [],
+        source: "initial"
+      }
+    );
+
+    const reviewPayload = await this.providers.generateJson<WorkspaceReviewPayload>(
+      provider,
+      model,
+      WORKSPACE_REVIEW_PROMPT,
+      JSON.stringify({
+        goal: this.getEffectiveRunGoal(run),
+        context: JSON.parse(contextInjection),
+        workspaceContext,
+        diff: await this.safeCollectDiff(project.workspacePath)
+      })
+    );
+    const normalizedReview = normalizeWorkspaceReviewPayload(reviewPayload);
+    this.recordContractRepair(run.id, "Review Findings", reviewPayload, normalizedReview);
+    this.attachArtifact(run.id, "note", "Review Findings", JSON.stringify(normalizedReview, null, 2));
+    this.integrateWorkspaceCriticFeedback(run, normalizedReview);
+
+    const report = formatWorkspaceReviewReport(normalizedReview);
+    await this.completeInformationalRun(run.id, "Workspace Review Report", report, "Workspace review completed.", [
+      normalizedReview.summary,
+      normalizedReview.findings[0]
+        ? `Top finding: ${normalizedReview.findings[0].file} - ${normalizedReview.findings[0].issue}`
+        : "No concrete findings were reported."
+    ]);
+  }
+
+  private async runTestingAudit(runId: string): Promise<void> {
+    const run = this.requireRun(runId);
+    const project = this.requireProject(run.projectId);
+    const provider = run.providerId ? this.requireProvider(run.providerId) : undefined;
+    const model = run.model;
+    const workspacePath = project.workspacePath;
+    const contextBundle = await this.refreshProjectContext(run.projectId, "testing-audit", workspacePath);
+    this.attachContextArtifacts(run.id, contextBundle);
+    const contextInjection = this.buildContextInjection(run, contextBundle);
+    const workspaceContext = await this.buildTaskWorkspaceContext(
+      run,
+      workspacePath,
+      contextBundle,
+      normalizePlanningPayload({
+        tasks: [this.getEffectiveRunGoal(run)]
+      }),
+      {
+        reason: "Run a detailed validation audit without applying fixes.",
+        focusTasks: [],
+        source: "initial"
+      }
+    );
+
+    const qaResults = await this.runContinuousQa(run, workspacePath, false);
+    const toolingBlocker = qaResults
+      .map((entry) => this.getToolingBlocker(run.id, entry.command, entry.analysis))
+      .find((entry): entry is string => Boolean(entry));
+    const report = await this.generateTestingReport(
+      run,
+      provider,
+      model,
+      workspaceContext,
+      contextInjection,
+      qaResults,
+      toolingBlocker
+    );
+
+    this.attachArtifact(run.id, "note", "Testing Report", JSON.stringify(report, null, 2));
+    await this.completeInformationalRun(run.id, "Testing Report Summary", formatTestingReport(report), "Testing audit completed.", [
+      report.summary,
+      report.issues[0] ? `First issue: ${report.issues[0].issue}` : "No failing issues were detected.",
+      "Tell me which issues you want fixed and I will work through them."
+    ]);
+  }
+
+  private async runProjectReport(runId: string): Promise<void> {
+    const run = this.requireRun(runId);
+    const project = this.requireProject(run.projectId);
+    const provider = run.providerId ? this.requireProvider(run.providerId) : undefined;
+    const model = run.model;
+
+    if (!provider || !model) {
+      throw new Error("Select a provider and model before starting a project report run.");
+    }
+
+    const contextBundle = await this.refreshProjectContext(run.projectId, "project-report", project.workspacePath);
+    this.attachContextArtifacts(run.id, contextBundle);
+    const contextInjection = this.buildContextInjection(run, contextBundle);
+    const workspaceContext = await this.buildTaskWorkspaceContext(
+      run,
+      project.workspacePath,
+      contextBundle,
+      normalizePlanningPayload({
+        tasks: [this.getEffectiveRunGoal(run)]
+      }),
+      {
+        reason: "Answer the project-specific request without modifying files.",
+        focusTasks: [],
+        source: "initial"
+      }
+    );
+    const environment = this.getEnvironmentSnapshot(run.id) || await this.captureEnvironmentSnapshot(run, project.workspacePath);
+    const report = await this.providers.generateText(
+      provider,
+      model,
+      PROJECT_REPORT_PROMPT,
+      JSON.stringify({
+        request: this.getEffectiveRunGoal(run),
+        context: JSON.parse(contextInjection),
+        workspaceContext,
+        environment
+      })
+    );
+
+    await this.completeInformationalRun(run.id, "Project Report", report, "Project report prepared.", [
+      "The report reflects the current project state and recommended next steps."
+    ]);
+  }
+
+  private async runFallbackReport(runId: string): Promise<void> {
+    const run = this.requireRun(runId);
+    const project = this.requireProject(run.projectId);
+    const provider = run.providerId ? this.requireProvider(run.providerId) : undefined;
+    const model = run.model;
+
+    if (!provider || !model) {
+      throw new Error("Select a provider and model before starting a fallback run.");
+    }
+
+    const contextBundle = await this.refreshProjectContext(run.projectId, "fallback-report", project.workspacePath);
+    this.attachContextArtifacts(run.id, contextBundle);
+    const contextInjection = this.buildContextInjection(run, contextBundle);
+    const workspaceContext = await this.buildTaskWorkspaceContext(
+      run,
+      project.workspacePath,
+      contextBundle,
+      normalizePlanningPayload({
+        tasks: [this.getEffectiveRunGoal(run)]
+      }),
+      {
+        reason: "Respond conservatively because the request was ambiguous.",
+        focusTasks: [],
+        source: "initial"
+      }
+    );
+    const environment = this.getEnvironmentSnapshot(run.id) || await this.captureEnvironmentSnapshot(run, project.workspacePath);
+    const report = await this.providers.generateText(
+      provider,
+      model,
+      PROJECT_REPORT_PROMPT,
+      JSON.stringify({
+        request: `The user's request was ambiguous. Explain the likely interpretation, list any assumptions, and suggest the safest next steps without modifying files.\n\nOriginal request:\n${this.getEffectiveRunGoal(run)}`,
+        context: JSON.parse(contextInjection),
+        workspaceContext,
+        environment
+      })
+    );
+
+    await this.completeInformationalRun(run.id, "Fallback Report", report, "Ambiguous request report prepared.", [
+      "No file changes were made because the request was not specific enough for safe autonomous execution."
+    ]);
+  }
+
+  private async executeRun(runId: string, directive: ExecutionDirective): Promise<void> {
+    await this.planExecution(runId, directive);
   }
 
   private async startRun(runId: string): Promise<void> {
     const run = this.requireRun(runId);
-    const project = this.requireProject(run.projectId);
-    const provider = run.providerId ? this.requireProvider(run.providerId) : undefined;
-    const model = run.model;
-
-    run.status = "running";
-    run.stage = "spec";
-    run.updatedAt = nowIso();
-    this.pushDetailedEvent(run.id, "pm", "status", "Turning the request into a scoped specification.", [
-      `Project: ${project.name}`,
-      `Goal: ${summarizeIntent(run.goal)}`
+    this.pushDetailedEvent(run.id, "system", "log", "Legacy startRun path is no longer used.", [
+      "The router now dispatches directly to agent-specific workflows."
     ]);
     await this.persist();
-
-    try {
-      if (!provider || !model) {
-        throw new Error("Select a provider and model before starting a run.");
-      }
-
-      const contextBundle = await this.refreshProjectContext(run.projectId, "run-start");
-      this.attachContextArtifacts(run.id, contextBundle);
-      const contextInjection = this.buildContextInjection(run, contextBundle);
-
-      const spec = await this.providers.generateJson<SpecPayload>(
-        provider,
-        model,
-        PM_PROMPT,
-        JSON.stringify({
-          goal: run.goal,
-          context: JSON.stringify(contextInjection)
-        })
-      );
-      const normalizedSpec = normalizeSpecPayload(spec, run.goal);
-      // console.log("Generated specification:", normalizedSpec, "Original response:", spec);
-      this.recordContractRepair(run.id, "Spec", spec, normalizedSpec);
-      this.attachArtifact(run.id, "plan", "Spec", JSON.stringify(normalizedSpec, null, 2));
-      this.pushDetailedEvent(run.id, "pm", "decision", "Specification ready.", [
-        normalizedSpec.summary,
-        `${normalizedSpec.goals.length} goal${normalizedSpec.goals.length === 1 ? "" : "s"}`,
-        `${normalizedSpec.acceptanceCriteria.length} acceptance check${normalizedSpec.acceptanceCriteria.length === 1 ? "" : "s"}`
-      ]);
-
-      run.stage = "architecture";
-      run.updatedAt = nowIso();
-      this.pushDetailedEvent(run.id, "architect", "status", "Designing the implementation architecture.", [
-        `${normalizedSpec.summary}`,
-        `Spec goals: ${normalizedSpec.goals}`,
-      ]);
-      await this.persist();
-
-      const architecture = await this.providers.generateJson<ArchitecturePayload>(
-        provider,
-        model,
-        ARCHITECT_PROMPT,
-        JSON.stringify({
-          spec: normalizedSpec,
-          context: JSON.stringify(contextInjection)
-        })
-      );
-      const normalizedArchitecture = normalizeArchitecturePayload(architecture);
-      // console.log("Generated architecture:", normalizedArchitecture, "Original response:", architecture);
-      this.recordContractRepair(run.id, "Architecture", architecture, normalizedArchitecture);
-      this.attachArtifact(run.id, "plan", "Architecture", JSON.stringify(normalizedArchitecture, null, 2));
-      this.pushDetailedEvent(run.id, "architect", "decision", "Architecture drafted.", [
-        `${normalizedArchitecture.components.length} component${normalizedArchitecture.components.length === 1 ? "" : "s"} outlined`,
-        normalizedArchitecture.risks.length > 0 ? `Key risk: ${normalizedArchitecture.risks[0]}` : "No major risks were reported."
-      ]);
-
-      run.stage = "planning";
-      run.updatedAt = nowIso();
-      this.pushDetailedEvent(run.id, "planner", "status", "Breaking the architecture into execution tasks.", [
-        `${normalizedArchitecture.components.length} component${normalizedArchitecture.components.length === 1 ? "" : "s"} will be sequenced`
-      ]);
-      await this.persist();
-
-      const planning = await this.providers.generateJson<PlanningPayload>(
-        provider,
-        model,
-        PLANNER_PROMPT,
-        JSON.stringify({
-          architecture: normalizedArchitecture,
-          context: JSON.parse(contextInjection)
-        })
-      );
-      const normalizedPlanning = normalizePlanningPayload(planning, normalizedArchitecture);
-      this.recordContractRepair(run.id, "Task Plan", planning, normalizedPlanning);
-      this.attachArtifact(run.id, "plan", "Task Plan", JSON.stringify(normalizedPlanning, null, 2));
-      // this.pushDetailedEvent(run.id, "planner", "decision", "Execution plan ready.", [
-      //   `${normalizedPlanning.tasks.length} task${normalizedPlanning.tasks.length === 1 ? "" : "s"} planned`,
-      //   normalizedPlanning.milestones.length > 0 ? `Next milestone: ${normalizedPlanning.milestones[0]}` : null,
-      //   normalizedPlanning.validation.length > 0 ? `Validation focus: ${normalizedPlanning.validation[0]}` : null
-      // ]);
-      this.pushDetailedEvent(run.id, "planner", "decision", "Execution plan ready.", [
-        ...normalizedPlanning.tasks.map((t, i) =>
-          `Task ${i + 1}: ${t}`
-        ),
-        normalizedPlanning.milestones.length > 0
-          ? `Next milestone: ${normalizedPlanning.milestones[0]}`
-          : null,
-        normalizedPlanning.validation.length > 0
-          ? `Validation focus: ${normalizedPlanning.validation[0]}`
-          : null
-      ]);
-
-      run.stage = "review";
-      run.updatedAt = nowIso();
-      this.pushDetailedEvent(run.id, "critic", "status", "Reviewing the plan for risks and checkpoints.", [
-        "Looking for missing approvals, test focus, and caution areas."
-      ]);
-      await this.persist();
-
-      const review = await this.providers.generateJson<ReviewPayload>(
-        provider,
-        model,
-        REVIEW_PROMPT,
-        JSON.stringify({
-          spec: normalizedSpec,
-          architecture: normalizedArchitecture,
-          planning: normalizedPlanning,
-          context: JSON.stringify(contextInjection)
-        })
-      );
-      const normalizedReview = normalizeReviewPayload(review);
-      this.recordContractRepair(run.id, "Execution Checkpoints", review, normalizedReview);
-      this.attachArtifact(run.id, "note", "Execution Checkpoints", JSON.stringify(normalizedReview, null, 2));
-      this.integrateCriticFeedback(run, normalizedReview);
-      this.pushDetailedEvent(run.id, "critic", "decision", "Checkpoints prepared.", [
-        `${normalizedReview.approvals.length} approval checkpoint${normalizedReview.approvals.length === 1 ? "" : "s"}`,
-        normalizedReview.testFocus.length > 0 ? `Test focus: ${normalizedReview.testFocus[0]}` : null,
-        normalizedReview.cautions.length > 0 ? `Main caution: ${normalizedReview.cautions[0]}` : null
-      ]);
-
-      if (run.mode === "ask") {
-        run.stage = "done";
-        run.status = "done";
-        run.updatedAt = nowIso();
-        this.pushDetailedEvent(run.id, "system", "status", "Ask-mode run completed.", [
-          "Specification, architecture, plan, and review notes were generated without changing files."
-        ]);
-        await this.persist();
-        return;
-      }
-
-      run.stage = "execution";
-      run.updatedAt = nowIso();
-      this.pushDetailedEvent(run.id, "worker", "status", "Preparing the execution workspace.", [
-        `Workspace: ${project.workspacePath}`,
-        provider ? `Provider: ${provider.label}` : null,
-        model ? `Model: ${model}` : null
-      ]);
-      await this.persist();
-
-      const isGitWorkspace = await this.worktrees.isGitWorkspace(project.workspacePath);
-
-      if (!isGitWorkspace) {
-        this.pushDetailedEvent(
-          run.id,
-          "system",
-          "status",
-          "Workspace is not a git repository. Continuing in direct workspace mode.",
-          [`Path: ${project.workspacePath}`]
-        );
-        await this.persist();
-        await this.prepareWorkspace(run.id);
-        return;
-      }
-
-      run.status = "waiting_approval";
-      run.updatedAt = nowIso();
-      await this.enqueueApprovalOrExecute(run, {
-        title: "Prepare execution workspace",
-        description:
-          "Create an isolated git worktree for this run so the current checkout stays untouched.",
-        tool: "worktree",
-        risk: "medium",
-        scope: project.workspacePath
-      });
-    } catch (error) {
-      await this.failRun(run.id, error);
-    }
   }
 
   private async prepareWorkspace(runId: string): Promise<void> {
     const run = this.requireRun(runId);
-    const project = this.requireProject(run.projectId);
-    const lease = await this.worktrees.prepareLease(project, run.id);
-
-    this.state.leases.unshift(lease);
-    run.leaseId = lease.id;
     run.updatedAt = nowIso();
-
-    this.attachArtifact(
-      run.id,
-      "note",
-      "Workspace Ready",
-      `Mode: ${lease.mode}\nPath: ${lease.worktreePath}\nBranch: ${lease.branchName}`
-    );
-    this.pushDetailedEvent(run.id, "system", "status", `Workspace prepared in ${lease.mode} mode.`, [
-      `Path: ${lease.worktreePath}`,
-      `Branch: ${lease.branchName}`
+    this.attachArtifact(run.id, "note", "Workspace Ready", `Path: ${this.getWorkspacePathForRun(run)}`);
+    this.pushDetailedEvent(run.id, "system", "status", "Using the selected project directory directly.", [
+      `Path: ${this.getWorkspacePathForRun(run)}`
     ]);
 
     await this.persist();
@@ -1330,6 +1571,7 @@ export class CodexCore extends EventEmitter {
     const provider = run.providerId ? this.requireProvider(run.providerId) : undefined;
     const model = run.model;
     const workspacePath = this.getWorkspacePathForRun(run);
+    const effectiveGoal = this.getEffectiveRunGoal(run);
 
     if (!provider || !model) {
       throw new Error("Execution requires a configured provider and model.");
@@ -1373,8 +1615,8 @@ export class CodexCore extends EventEmitter {
         model,
         WORKSPACE_REVIEW_PROMPT,
         JSON.stringify({
-          goal: run.goal,
-          context: JSON.stringify(contextInjection),
+          goal: effectiveGoal,
+          context: JSON.parse(contextInjection),
           workspaceContext,
           diff: await this.safeCollectDiff(workspacePath)
         })
@@ -1393,12 +1635,12 @@ export class CodexCore extends EventEmitter {
       model,
       EXECUTION_PLAN_PROMPT,
       JSON.stringify({
-        goal: run.goal,
+        goal: effectiveGoal,
         spec: this.findArtifactContent(run.id, "Spec"),
         architecture: this.findArtifactContent(run.id, "Architecture"),
         plan: this.findArtifactContent(run.id, "Task Plan"),
         checkpoints: this.findArtifactContent(run.id, "Execution Checkpoints"),
-        context: JSON.stringify(contextInjection),
+        context: JSON.parse(contextInjection),
         workspaceContext,
         environment: buildExecutionEnvironment(),
         directive
@@ -1514,6 +1756,7 @@ export class CodexCore extends EventEmitter {
   ): Promise<ExecutionFilePayload[]> {
     const plannedFiles = blueprintFiles.slice(0, 14);
     const generatedFiles: ExecutionFilePayload[] = [];
+    const effectiveGoal = this.getEffectiveRunGoal(run);
 
     if (blueprintFiles.length > plannedFiles.length) {
       this.pushDetailedEvent(
@@ -1540,13 +1783,13 @@ export class CodexCore extends EventEmitter {
           model,
           FILE_GENERATION_PROMPT,
           JSON.stringify({
-            goal: run.goal,
+            goal: effectiveGoal,
             file,
             spec: this.findArtifactContent(run.id, "Spec"),
             architecture: this.findArtifactContent(run.id, "Architecture"),
             taskPlan: this.findArtifactContent(run.id, "Task Plan"),
             checkpoints: this.findArtifactContent(run.id, "Execution Checkpoints"),
-            context: JSON.stringify(contextInjection),
+            context: JSON.parse(contextInjection),
             workspaceSummary: workspaceContext.slice(0, 12_000),
             existingContent: existingContent ? existingContent.slice(0, 12_000) : null
           })
@@ -1801,19 +2044,7 @@ export class CodexCore extends EventEmitter {
       return;
     }
 
-    const syncSummary = await this.syncRunWorkspaceToProject(run);
-    if (syncSummary) {
-      this.attachArtifact(run.id, "note", "Workspace Sync", JSON.stringify(syncSummary, null, 2));
-      this.pushDetailedEvent(run.id, "system", "decision", "Synced worktree changes back to the project workspace.", [
-        syncSummary.syncedFiles.length > 0 ? `Files: ${compactList(syncSummary.syncedFiles, 4)}` : "No source files needed syncing.",
-        syncSummary.deletedFiles.length > 0 ? `Deleted files still need manual review: ${compactList(syncSummary.deletedFiles, 3)}` : null
-      ]);
-    }
-
-    await this.releaseRunLease(run);
-
-    const projectWorkspacePath = this.requireProject(run.projectId).workspacePath;
-    const contextBundle = await this.refreshProjectContext(run.projectId, "qa-complete", projectWorkspacePath);
+    const contextBundle = await this.refreshProjectContext(run.projectId, "qa-complete", workspacePath);
     this.attachContextArtifacts(run.id, contextBundle);
 
     run.stage = "done";
@@ -1828,11 +2059,24 @@ export class CodexCore extends EventEmitter {
   }
 
   private async safeCollectDiff(workspacePath: string): Promise<string> {
-    try {
-      return await this.worktrees.collectDiff(workspacePath);
-    } catch (error) {
-      return error instanceof Error ? error.message : "Unable to collect diff.";
+    const gitStatus = await this.commands.run("git status --short --untracked-files=all", workspacePath, 20_000);
+    if (!gitStatus.success) {
+      const output = gitStatus.combined.toLowerCase();
+      if (output.includes("not a git repository") || output.includes("git is not recognized") || output.includes("command not found")) {
+        return "Git diff unavailable because this workspace is not a git repository or git is not installed.";
+      }
+
+      return gitStatus.combined || "Unable to collect git status for this workspace.";
     }
+
+    const gitDiff = await this.commands.run("git diff --no-ext-diff -- .", workspacePath, 20_000);
+    return [
+      "Git status:",
+      gitStatus.combined || "(clean)",
+      "",
+      "Git diff:",
+      gitDiff.combined || "(no staged or unstaged diff output)"
+    ].join("\n");
   }
 
   private getExecutionQueue(runId: string): QueuedAction[] {
@@ -1849,11 +2093,220 @@ export class CodexCore extends EventEmitter {
   }
 
   private getWorkspacePathForRun(run: Run): string {
-    const lease = run.leaseId
-      ? this.state.leases.find((entry) => entry.id === run.leaseId)
-      : undefined;
+    return this.requireProject(run.projectId).workspacePath;
+  }
 
-    return lease?.worktreePath || this.requireProject(run.projectId).workspacePath;
+  private getEffectiveRunGoal(run: Run): string {
+    const brief = this.findArtifactContent(run.id, "Agent Brief")?.trim();
+    return brief && brief.length > 0 ? brief : run.goal;
+  }
+
+  private resolveRunModeForIntent(agent: string, intent: string, brief: string): Run["mode"] {
+    if (agent === "review_agent" || agent === "test_agent") {
+      return "review";
+    }
+
+    if (agent === "explainer_agent" || agent === "architect_agent" || agent === "router_fallback") {
+      return "ask";
+    }
+
+    if (agent === "project_agent") {
+      return isMutationRequest(`${intent} ${brief}`) ? "code" : "ask";
+    }
+
+    return "code";
+  }
+
+  private async completeInformationalRun(
+    runId: string,
+    artifactLabel: string,
+    artifactContent: string,
+    message: string,
+    details: Array<string | null>
+  ): Promise<void> {
+    const run = this.requireRun(runId);
+    this.attachArtifact(run.id, "note", artifactLabel, artifactContent);
+    run.stage = "done";
+    run.status = "done";
+    run.updatedAt = nowIso();
+    this.pushDetailedEvent(run.id, "system", "status", message, details);
+    await this.persist();
+  }
+
+  private getEnvironmentSnapshot(runId: string): EnvironmentSnapshotPayload | null {
+    const raw = this.findArtifactContent(runId, "Environment Snapshot");
+    if (!raw) {
+      return null;
+    }
+
+    try {
+      return JSON.parse(raw) as EnvironmentSnapshotPayload;
+    } catch {
+      return null;
+    }
+  }
+
+  private async captureEnvironmentSnapshot(run: Run, workspacePath: string): Promise<EnvironmentSnapshotPayload> {
+    const manifests = [
+      "package.json",
+      "tsconfig.json",
+      "pyproject.toml",
+      "requirements.txt",
+      "pytest.ini",
+      "Cargo.toml",
+      "go.mod",
+      "Dockerfile",
+      "docker-compose.yml",
+      "docker-compose.yaml"
+    ];
+    const presentManifests: string[] = [];
+    for (const manifest of manifests) {
+      const content = await this.workspace.readWorkspaceFileIfExists(workspacePath, manifest);
+      if (content !== null) {
+        presentManifests.push(manifest);
+      }
+    }
+
+    const tools = await Promise.all([
+      this.probeEnvironmentTool(workspacePath, "node", "node --version", "where.exe node"),
+      this.probeEnvironmentTool(workspacePath, "npm", "npm --version", "where.exe npm"),
+      this.probeEnvironmentTool(workspacePath, "npx", "npx --version", "where.exe npx"),
+      this.probeEnvironmentTool(workspacePath, "pnpm", "pnpm --version", "where.exe pnpm"),
+      this.probeEnvironmentTool(workspacePath, "yarn", "yarn --version", "where.exe yarn"),
+      this.probeEnvironmentTool(workspacePath, "git", "git --version", "where.exe git"),
+      this.probeEnvironmentTool(
+        workspacePath,
+        "python",
+        this.state.settings.pythonPath
+          ? `"${this.state.settings.pythonPath}" --version`
+          : "python --version",
+        this.state.settings.pythonPath
+          ? `where.exe "${path.basename(this.state.settings.pythonPath)}"`
+          : "where.exe python"
+      ),
+      this.probeEnvironmentTool(workspacePath, "pip", "python -m pip --version", "where.exe pip"),
+      this.probeEnvironmentTool(workspacePath, "pytest", "python -m pytest --version", "where.exe pytest"),
+      this.probeEnvironmentTool(workspacePath, "uv", "uv --version", "where.exe uv"),
+      this.probeEnvironmentTool(workspacePath, "poetry", "poetry --version", "where.exe poetry"),
+      this.probeEnvironmentTool(workspacePath, "cargo", "cargo --version", "where.exe cargo"),
+      this.probeEnvironmentTool(workspacePath, "rustc", "rustc --version", "where.exe rustc"),
+      this.probeEnvironmentTool(workspacePath, "go", "go version", "where.exe go"),
+      this.probeEnvironmentTool(workspacePath, "java", "java -version", "where.exe java"),
+      this.probeEnvironmentTool(workspacePath, "javac", "javac -version", "where.exe javac"),
+      this.probeEnvironmentTool(workspacePath, "docker", "docker --version", "where.exe docker")
+    ]);
+
+    const snapshot: EnvironmentSnapshotPayload = {
+      workspacePath,
+      platform: process.platform,
+      shell: process.platform === "win32" ? "powershell/cmd" : "/bin/sh",
+      pythonPath: this.state.settings.pythonPath || "",
+      manifests: presentManifests,
+      tools,
+      capturedAt: nowIso()
+    };
+
+    this.attachArtifact(run.id, "note", "Environment Snapshot", JSON.stringify(snapshot, null, 2));
+    this.pushDetailedEvent(run.id, "system", "status", "Captured local environment and installed tool snapshot.", [
+      presentManifests.length > 0 ? `Manifests: ${compactList(presentManifests, 6)}` : "No common project manifest files detected.",
+      `Available tools: ${compactList(tools.filter((tool) => tool.available).map((tool) => tool.name), 10)}`
+    ]);
+    await this.persist();
+    return snapshot;
+  }
+
+  private async probeEnvironmentTool(
+    workspacePath: string,
+    name: string,
+    versionCommand: string,
+    locateCommand: string
+  ): Promise<EnvironmentToolSnapshot> {
+    const [versionResult, locateResult] = await Promise.all([
+      this.commands.run(versionCommand, workspacePath, 20_000),
+      this.commands.run(locateCommand, workspacePath, 20_000)
+    ]);
+    const available = versionResult.success || locateResult.success;
+    return {
+      name,
+      available,
+      version: available ? firstNonEmptyLine(versionResult.stdout || versionResult.stderr || versionResult.combined) : "",
+      location: available ? firstNonEmptyLine(locateResult.stdout || locateResult.stderr || locateResult.combined) : ""
+    };
+  }
+
+  private getToolingBlocker(runId: string, command: string, analysis: CommandAnalysis): string | null {
+    if (analysis.failureType !== "command-not-found") {
+      return null;
+    }
+
+    const snapshot = this.getEnvironmentSnapshot(runId);
+    const executable = extractCommandExecutable(command);
+    if (!snapshot || !executable) {
+      return `The command "${command}" failed because the required executable is not available.`;
+    }
+
+    const normalizedExecutable = executable.toLowerCase();
+    const tool = snapshot.tools.find((entry) => entry.name.toLowerCase() === normalizedExecutable);
+    if (tool && !tool.available) {
+      return `The command "${command}" needs "${tool.name}", but it is not installed or not available on PATH in this environment.`;
+    }
+
+    return `The command "${command}" failed because the required executable is not available in this environment.`;
+  }
+
+  private hasRepeatedSelfHealSignature(runId: string, signature: string): boolean {
+    return this.state.artifacts.some((artifact) => {
+      if (artifact.runId !== runId || !artifact.label.startsWith("Self-Healing Attempt")) {
+        return false;
+      }
+
+      return artifact.content.includes(`"repairSignature": ${JSON.stringify(signature)}`) ||
+        artifact.content.includes(`"repairSignature":"${signature}"`);
+    });
+  }
+
+  private async generateTestingReport(
+    run: Run,
+    provider: ProviderProfile | undefined,
+    model: string | undefined,
+    workspaceContext: string,
+    contextInjection: string,
+    qaResults: QualityCommandResult[],
+    toolingBlocker: string | undefined
+  ): Promise<TestReportPayload> {
+    const fallback = buildFallbackTestReport(run, qaResults, toolingBlocker);
+
+    if (!provider || !model) {
+      return fallback;
+    }
+
+    try {
+      const payload = await this.providers.generateJson<TestReportPayload>(
+        provider,
+        model,
+        TEST_REPORT_PROMPT,
+        JSON.stringify({
+          goal: this.getEffectiveRunGoal(run),
+          context: JSON.parse(contextInjection),
+          workspaceContext: workspaceContext.slice(0, 16_000),
+          environment: this.getEnvironmentSnapshot(run.id),
+          toolingBlocker: toolingBlocker || null,
+          qaResults: qaResults.map((entry) => ({
+            command: entry.command,
+            reason: entry.reason,
+            success: entry.result.success,
+            exitCode: entry.result.code,
+            summary: entry.analysis.summary,
+            actionableInsights: entry.analysis.actionableInsights,
+            output: entry.result.combined.slice(0, 4000)
+          }))
+        })
+      );
+
+      return normalizeTestReportPayload(payload, fallback);
+    } catch {
+      return fallback;
+    }
   }
 
   private findArtifactContent(runId: string, label: string): string | undefined {
@@ -2271,8 +2724,9 @@ export class CodexCore extends EventEmitter {
     directive: ExecutionDirective
   ): Promise<string> {
     const diff = await this.safeCollectDiff(workspacePath);
+    const effectiveGoal = this.getEffectiveRunGoal(run);
     const selectedFiles = selectRelevantFilesForGoal({
-      goal: run.goal,
+      goal: effectiveGoal,
       planning,
       directive,
       contextUpdate: bundle.update,
@@ -2462,6 +2916,7 @@ export class CodexCore extends EventEmitter {
     const existing = this.state.runSummaries.find((summary) => summary.runId === run.id);
     const timestamp = nowIso();
     const trace = this.ensureExecutionTrace(run);
+    const effectiveGoal = this.getEffectiveRunGoal(run);
     const fallback = buildFallbackRunSummary(run, trace, qaResults);
 
     if (!provider || !model) {
@@ -2481,7 +2936,7 @@ export class CodexCore extends EventEmitter {
         model,
         RUN_SUMMARY_PROMPT,
         JSON.stringify({
-          goal: run.goal,
+          goal: effectiveGoal,
           workspacePath,
           taskPlan: this.findArtifactContent(run.id, "Task Plan"),
           executionTrace: trace,
@@ -2556,6 +3011,7 @@ export class CodexCore extends EventEmitter {
     diff: string
   ): Promise<AutonomyDecisionPayload> {
     const fallback = buildFallbackAutonomyDecision(run, planning, summary);
+    const effectiveGoal = this.getEffectiveRunGoal(run);
 
     if (!provider || !model || run.iterationCount >= run.maxIterations) {
       return fallback;
@@ -2567,7 +3023,7 @@ export class CodexCore extends EventEmitter {
         model,
         AUTONOMY_CHECK_PROMPT,
         JSON.stringify({
-          goal: run.goal,
+          goal: effectiveGoal,
           iterationCount: run.iterationCount,
           maxIterations: run.maxIterations,
           taskPlan: planning,
@@ -2585,77 +3041,12 @@ export class CodexCore extends EventEmitter {
   private async syncRunWorkspaceToProject(
     run: Run
   ): Promise<{ mode: "direct" | "worktree"; syncedFiles: string[]; deletedFiles: string[] } | null> {
-    const lease = run.leaseId ? this.state.leases.find((entry) => entry.id === run.leaseId) : undefined;
-    if (!lease || lease.mode !== "worktree") {
-      return null;
-    }
-
-    const project = this.requireProject(run.projectId);
-    const changed = await this.worktrees.listChangedFiles(lease.worktreePath);
-    const syncableFiles = changed.changed.filter((file) => shouldSyncBackPath(file));
-    const syncedFiles: string[] = [];
-
-    if (syncableFiles.length > 0) {
-      await this.captureRollbackSnapshot(run, project.workspacePath, syncableFiles);
-    }
-
-    for (const relativePath of syncableFiles) {
-      const content = await this.workspace.readWorkspaceFileIfExists(lease.worktreePath, relativePath);
-      if (content === null) {
-        continue;
-      }
-
-      try {
-        const safeContent = ensureWritableTextContent(relativePath, content);
-        await this.workspace.writeWorkspaceFile(project.workspacePath, relativePath, safeContent);
-      } catch (error) {
-        this.attachArtifact(
-          run.id,
-          "note",
-          `Skipped Empty Sync ${relativePath}`,
-          error instanceof Error ? error.message : "Skipping suspiciously empty synced file."
-        );
-        this.pushDetailedEvent(run.id, "system", "log", `Skipped syncing ${relativePath}.`, [
-          error instanceof Error ? error.message : "The file content looked empty or unsafe."
-        ]);
-        continue;
-      }
-      syncedFiles.push(relativePath);
-    }
-
-    if (syncedFiles.length > 0) {
-      this.recordTraceFiles(run, syncedFiles);
-    }
-
-    return {
-      mode: lease.mode,
-      syncedFiles,
-      deletedFiles: changed.deleted.filter((file) => shouldSyncBackPath(file))
-    };
+    void run;
+    return null;
   }
 
   private async releaseRunLease(run: Run): Promise<void> {
-    if (!run.leaseId) {
-      return;
-    }
-
-    const lease = this.state.leases.find((entry) => entry.id === run.leaseId);
-    if (!lease || lease.status === "released") {
-      return;
-    }
-
-    try {
-      const project = this.requireProject(run.projectId);
-      await this.worktrees.releaseLease(project, lease);
-      lease.status = "released";
-    } catch (error) {
-      this.attachArtifact(
-        run.id,
-        "log",
-        "Lease Release Warning",
-        error instanceof Error ? error.message : "Unable to release workspace lease."
-      );
-    }
+    void run;
   }
 
   private async captureRollbackSnapshot(run: Run, workspacePath: string, files: string[]): Promise<void> {
@@ -2710,7 +3101,11 @@ export class CodexCore extends EventEmitter {
     );
   }
 
-  private async runContinuousQa(run: Run, workspacePath: string): Promise<QualityCommandResult[]> {
+  private async runContinuousQa(
+    run: Run,
+    workspacePath: string,
+    stopOnFailure = true
+  ): Promise<QualityCommandResult[]> {
     const commands = await this.workspace.detectQualityCommands(workspacePath);
     const results: QualityCommandResult[] = [];
 
@@ -2762,7 +3157,10 @@ export class CodexCore extends EventEmitter {
         this.pushDetailedEvent(run.id, "qa", "log", `QA failed: ${qaCommand.command}`, [
           analysis.summary
         ]);
-        break;
+        if (stopOnFailure) {
+          break;
+        }
+        continue;
       }
 
       this.pushDetailedEvent(run.id, "qa", "decision", `QA passed: ${qaCommand.command}`, [
@@ -2796,13 +3194,18 @@ export class CodexCore extends EventEmitter {
     result: CommandResult,
     analysis: CommandAnalysis
   ): Promise<boolean> {
+    const toolingBlocker = this.getToolingBlocker(run.id, failedCommand.command, analysis);
+    if (toolingBlocker) {
+      this.attachArtifact(run.id, "note", "Tooling Blocker", toolingBlocker);
+      this.pushDetailedEvent(run.id, "worker", "log", "Self-healing stopped because a required tool is unavailable.", [
+        toolingBlocker
+      ]);
+      return false;
+    }
+
     const existingAttempts = this.state.artifacts.filter(
       (artifact) => artifact.runId === run.id && artifact.label.startsWith("Self-Healing Attempt")
     ).length;
-
-    if (existingAttempts >= 2) {
-      return false;
-    }
 
     const provider = run.providerId ? this.requireProvider(run.providerId) : undefined;
     const model = run.model;
@@ -2841,14 +3244,14 @@ export class CodexCore extends EventEmitter {
         model,
         SELF_HEAL_PROMPT,
         JSON.stringify({
-          goal: run.goal,
+          goal: this.getEffectiveRunGoal(run),
           failedCommand,
           commandResult: {
             exitCode: result.code,
             output: result.combined.slice(0, 8000)
           },
           analysis,
-          context: JSON.stringify(contextInjection),
+          context: JSON.parse(contextInjection),
           workspaceContext: workspaceContext.slice(0, 12_000)
         })
       );
@@ -2856,21 +3259,6 @@ export class CodexCore extends EventEmitter {
         run.id,
         workspacePath,
         normalizeExecutionBlueprint(rawBlueprint)
-      );
-
-      this.attachArtifact(
-        run.id,
-        "plan",
-        `Self-Healing Attempt ${attempt}`,
-        JSON.stringify(
-          {
-            failedCommand: failedCommand.command,
-            analysis,
-            blueprint
-          },
-          null,
-          2
-        )
       );
 
       const generatedFiles = await this.generateExecutionFiles(
@@ -2917,6 +3305,36 @@ export class CodexCore extends EventEmitter {
       if (repairActions.length === 0) {
         return false;
       }
+
+      const repairSignature = JSON.stringify({
+        files: generatedFiles.map((file) => file.path).sort(),
+        commands: sanitizedCommands.commands.map((command) => command.command).sort()
+      });
+      if (this.hasRepeatedSelfHealSignature(run.id, repairSignature)) {
+        this.attachArtifact(
+          run.id,
+          "note",
+          `Self-Healing Stalled ${attempt}`,
+          "The repair plan repeated the same file/command actions, so automatic retries stopped to avoid a loop."
+        );
+        return false;
+      }
+
+      this.attachArtifact(
+        run.id,
+        "plan",
+        `Self-Healing Attempt ${attempt}`,
+        JSON.stringify(
+          {
+            failedCommand: failedCommand.command,
+            analysis,
+            blueprint,
+            repairSignature
+          },
+          null,
+          2
+        )
+      );
 
       const nextQueue = [...this.getExecutionQueue(run.id), ...repairActions];
       this.attachArtifact(run.id, "plan", "Execution Queue", JSON.stringify(nextQueue, null, 2));
@@ -3816,6 +4234,54 @@ function normalizeAutonomyDecisionPayload(
   };
 }
 
+function normalizeTestReportPayload(
+  payload: Partial<TestReportPayload>,
+  fallback: TestReportPayload
+): TestReportPayload {
+  const issues = Array.isArray(payload.issues)
+    ? payload.issues
+      .filter(
+        (issue) =>
+          issue &&
+          typeof issue.issue === "string" &&
+          typeof issue.recommendation === "string"
+      )
+      .map((issue) => ({
+        severity:
+          issue.severity === "high" || issue.severity === "medium" || issue.severity === "low"
+            ? issue.severity
+            : "medium",
+        file: typeof issue.file === "string" && issue.file.trim() ? issue.file.trim() : "general",
+        issue: issue.issue.trim(),
+        evidence: typeof issue.evidence === "string" ? issue.evidence.trim() : "",
+        recommendation: issue.recommendation.trim()
+      }))
+      .filter((issue) => issue.issue.length > 0)
+    : fallback.issues;
+
+  const commandsRun = Array.isArray(payload.commandsRun)
+    ? payload.commandsRun
+      .filter((entry) => entry && typeof entry.command === "string")
+      .map((entry) => ({
+        command: entry.command.trim(),
+        success: Boolean(entry.success),
+        summary: typeof entry.summary === "string" ? entry.summary.trim() : "",
+        exitCode: typeof entry.exitCode === "number" || entry.exitCode === null ? entry.exitCode : null
+      }))
+    : fallback.commandsRun;
+
+  return {
+    summary: typeof payload.summary === "string" && payload.summary.trim() ? payload.summary.trim() : fallback.summary,
+    overallStatus:
+      payload.overallStatus === "pass" || payload.overallStatus === "issues" || payload.overallStatus === "blocked"
+        ? payload.overallStatus
+        : fallback.overallStatus,
+    commandsRun,
+    issues,
+    recommendations: normalizeStringArray(payload.recommendations, fallback.recommendations)
+  };
+}
+
 function normalizeStringArray(value: unknown, fallback: string[] = []): string[] {
   function stringify(entry: unknown): string | null {
     if (entry == null) return null;
@@ -4105,6 +4571,132 @@ function buildExecutionEnvironment(): { platform: string; shell: string } {
     platform: process.platform,
     shell: process.platform === "win32" ? "powershell/cmd" : "/bin/sh"
   };
+}
+
+function buildFallbackTestReport(
+  run: Run,
+  qaResults: QualityCommandResult[],
+  toolingBlocker?: string
+): TestReportPayload {
+  const failedResults = qaResults.filter((entry) => !entry.result.success);
+  return {
+    summary:
+      toolingBlocker ||
+      (failedResults.length > 0
+        ? `Testing found ${failedResults.length} failing command${failedResults.length === 1 ? "" : "s"}.`
+        : qaResults.length > 0
+          ? "Testing commands completed without detected failures."
+          : "No runnable validation commands were detected for this workspace."),
+    overallStatus: toolingBlocker ? "blocked" : failedResults.length > 0 ? "issues" : "pass",
+    commandsRun: qaResults.map((entry) => ({
+      command: entry.command,
+      success: entry.result.success,
+      summary: entry.analysis.summary,
+      exitCode: entry.result.code
+    })),
+    issues: [
+      ...(toolingBlocker
+        ? [
+          {
+            severity: "high" as const,
+            file: "environment",
+            issue: toolingBlocker,
+            evidence: toolingBlocker,
+            recommendation: "Install the missing tool or expose it on PATH, then rerun the testing audit."
+          }
+        ]
+        : []),
+      ...failedResults.map((entry) => ({
+        severity: entry.analysis.failureType === "compile" || entry.analysis.failureType === "runtime" ? "high" as const : "medium" as const,
+        file: inferFileFromCommandOutput(entry.result.combined) || "general",
+        issue: entry.analysis.summary,
+        evidence: firstNonEmptyLine(entry.result.combined) || entry.command,
+        recommendation: entry.analysis.actionableInsights[0] || "Inspect the failing output and repair the referenced code or configuration."
+      }))
+    ],
+    recommendations: failedResults.length > 0
+      ? failedResults.flatMap((entry) => entry.analysis.actionableInsights).slice(0, 8)
+      : [`Confirm the behavior requested in "${run.goal}" with a manual smoke test if needed.`]
+  };
+}
+
+function formatWorkspaceReviewReport(review: WorkspaceReviewPayload): string {
+  return [
+    `# Workspace Review`,
+    review.summary || "Review completed.",
+    ``,
+    `## Findings`,
+    ...(review.findings.length > 0
+      ? review.findings.map(
+        (finding, index) =>
+          `${index + 1}. [${finding.severity.toUpperCase()}] ${finding.file}: ${finding.issue}\nRecommendation: ${finding.recommendation}`
+      )
+      : ["No concrete findings were reported."]),
+    review.nextSteps.length > 0 ? `` : null,
+    review.nextSteps.length > 0 ? `## Next Steps` : null,
+    ...review.nextSteps.map((step, index) => `${index + 1}. ${step}`)
+  ]
+    .filter((line): line is string => Boolean(line))
+    .join("\n");
+}
+
+function formatTestingReport(report: TestReportPayload): string {
+  return [
+    `# Testing Report`,
+    `Status: ${report.overallStatus}`,
+    report.summary,
+    ``,
+    `## Commands`,
+    ...(report.commandsRun.length > 0
+      ? report.commandsRun.map(
+        (entry) => `- ${entry.command}: ${entry.success ? "pass" : "fail"}${entry.summary ? ` (${entry.summary})` : ""}`
+      )
+      : ["- No validation commands were run."]),
+    report.issues.length > 0 ? `` : null,
+    report.issues.length > 0 ? `## Issues` : null,
+    ...report.issues.map(
+      (issue, index) =>
+        `${index + 1}. [${issue.severity.toUpperCase()}] ${issue.file}: ${issue.issue}\nEvidence: ${issue.evidence || "n/a"}\nRecommendation: ${issue.recommendation}`
+    ),
+    report.recommendations.length > 0 ? `` : null,
+    report.recommendations.length > 0 ? `## Recommendations` : null,
+    ...report.recommendations.map((item, index) => `${index + 1}. ${item}`)
+  ]
+    .filter((line): line is string => Boolean(line))
+    .join("\n");
+}
+
+function firstNonEmptyLine(value: string): string {
+  return value
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .find(Boolean) || "";
+}
+
+function extractCommandExecutable(command: string): string | null {
+  const trimmed = command.trim();
+  if (!trimmed) {
+    return null;
+  }
+
+  const firstToken = trimmed.match(/^(?:"([^"]+)"|'([^']+)'|([^\s]+))/);
+  const executable = (firstToken?.[1] || firstToken?.[2] || firstToken?.[3] || "").trim();
+  if (!executable) {
+    return null;
+  }
+
+  return path.basename(executable).replace(/\.(exe|cmd|bat|ps1)$/i, "").toLowerCase();
+}
+
+function inferFileFromCommandOutput(output: string): string | null {
+  const normalized = output.replaceAll("\\", "/");
+  const match = normalized.match(/([A-Za-z0-9_.\-\/]+?\.(?:ts|tsx|js|jsx|json|py|go|rs|java|kt|rb|php|cs|swift|html|css|scss|md|toml|ya?ml))(?::\d+)?/);
+  return match?.[1] || null;
+}
+
+function isMutationRequest(text: string): boolean {
+  const normalized = text.toLowerCase();
+  return /\b(build|create|implement|modify|update|change|patch|edit|fix|repair|refactor|add|remove|delete|replace|write|generate|scaffold|improve|optimi[sz]e|integrate|configure|setup|set up|install)\b/.test(normalized);
 }
 
 function sanitizeExecutionCommands(
