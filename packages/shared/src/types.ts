@@ -33,6 +33,17 @@ export type ProviderKind =
   | "lm-studio"
   | "custom";
 
+export type AgentType =
+  | "coder_agent"
+  | "debugger_agent"
+  | "explainer_agent"
+  | "architect_agent"
+  | "review_agent"
+  | "test_agent"
+  | "devops_agent"
+  | "project_agent"
+  | "router_fallback";
+
 export interface ProviderCapabilities {
   streaming: boolean;
   toolCalls: boolean;

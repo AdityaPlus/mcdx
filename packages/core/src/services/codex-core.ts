@@ -449,8 +449,8 @@ export class CodexCore extends EventEmitter {
     this.pushDetailedEvent(run.id, "user", "goal", "", [run.goal]);
     await this.persist();
 
-    void this.startRun(run.id);
-    // void this.startPmRun(run.id);
+    // void this.startRun(run.id);
+    void this.startPmRun(run.id);
     return this.requireRun(run.id);
   }
 
@@ -714,14 +714,14 @@ export class CodexCore extends EventEmitter {
 
   private async startPmRun(runId: string): Promise<void> {
     const run = this.requireRun(runId);
-    const project = this.requireProject(run.projectId);
+    // const project = this.requireProject(run.projectId);
     const provider = run.providerId ? this.requireProvider(run.providerId) : undefined;
     const model = run.model;
     if (!provider || !model) {
       throw new Error("Select a provider and model before starting a run.");
     }
     run.status = "running";
-    run.stage = "spec";
+    run.stage = "intake";
     run.updatedAt = nowIso();
     await this.persist();
     try {
@@ -733,27 +733,382 @@ export class CodexCore extends EventEmitter {
         provider,
         model,
         INPUT_INTENT_REVIEW_PROMPT,
-        // run.goal
-        // `${run.goal}\n${contextInjection}`
         JSON.stringify({
           goal: run.goal,
           context: JSON.parse(contextInjection)
         })
       );
-      this.pushDetailedEvent(run.id, "pm", "decision", "", [
-        `status: ${userIntent.status}`,
-        `User Message: ${userIntent.user_message}`,
-        `Intent: ${userIntent.intent}`,
-        `Reasoning: ${userIntent.reasoning}`,
-        `Next agent: ${userIntent.next_action?.agent ?? "none"}`,
-        `Next prompt: ${userIntent.next_action?.prompt ?? "none"}`,
-        `Confidence: ${userIntent.confidence}`,
-        `Entities: ${JSON.stringify(userIntent.entities)}`
+      // this.pushDetailedEvent(run.id, "pm", "decision", "", [
+      //   `status: ${userIntent.status}`,
+      //   `User Message: ${userIntent.user_message}`,
+      //   `Intent: ${userIntent.intent}`,
+      //   `Reasoning: ${userIntent.reasoning}`,
+      //   `Next agent: ${userIntent.next_action?.agent ?? "none"}`,
+      //   `Next prompt: ${userIntent.next_action?.prompt ?? "none"}`,
+      //   `Confidence: ${userIntent.confidence}`,
+      //   `Entities: ${JSON.stringify(userIntent.entities)}`
+      // ]);
+      this.pushDetailedEvent(run.id, "system", "goal", "", [
+        userIntent.user_message
       ]);
+      switch (userIntent.next_action?.agent ?? "router_fallback") {
+        case "coder_agent":
+          this.codeRun(run.id);
+          break;
+
+        case "debugger_agent":
+          this.debugRun(run.id);
+          break;
+
+        case "explainer_agent":
+          this.explainRun(run.id);
+          break;
+
+        case "architect_agent":
+          this.architectRun(run.id);
+          break;
+
+        case "review_agent":
+          this.reviewRun(run.id);
+          break;
+
+        case "test_agent":
+          this.testRun(run.id);
+          break;
+
+        case "devops_agent":
+          this.devopsRun(run.id);
+          break;
+
+        case "project_agent":
+          this.projectRun(run.id);
+          break;
+
+        case "router_fallback":
+          this.routerFallbackRun(run.id);
+          break;
+
+        default:
+          throw new Error(`Unrecognized agent directive: ${userIntent.next_action.agent}`);
+      }
       run.stage = "done";
       run.status = "done";
       run.updatedAt = nowIso();
       await this.persist();
+    } catch (error) {
+      await this.failRun(run.id, error);
+    }
+  }
+
+  private async codeRun(runId: string): Promise<void> {
+    // Implementation for code run
+  }
+
+  private async debugRun(runId: string): Promise<void> {
+    // Implementation for debug run
+  }
+
+  private async explainRun(runId: string): Promise<void> {
+    // Implementation for explain run
+  }
+
+  private async architectRun(runId: string): Promise<void> {
+    const run = this.requireRun(runId);
+    // const project = this.requireProject(run.projectId);
+    const provider = run.providerId ? this.requireProvider(run.providerId) : undefined;
+    const model = run.model;
+
+    try {
+      if (!provider || !model) {
+        throw new Error("Select a provider and model before starting a run.");
+      }
+      const contextBundle = await this.refreshProjectContext(run.projectId, "run-start");
+      this.attachContextArtifacts(run.id, contextBundle);
+      const contextInjection = this.buildContextInjection(run, contextBundle);
+      const architecture = await this.providers.generateJson<ArchitecturePayload>(
+        provider,
+        model,
+        ARCHITECT_PROMPT,
+        JSON.stringify({
+          // spec: normalizedSpec,
+          spec: "normalizedSpec",
+          context: JSON.parse(contextInjection)
+        })
+      );
+      const normalizedArchitecture = normalizeArchitecturePayload(architecture);
+      // console.log("Generated architecture:", normalizedArchitecture, "Original response:", architecture);
+      this.recordContractRepair(run.id, "Architecture", architecture, normalizedArchitecture);
+      this.attachArtifact(run.id, "plan", "Architecture", JSON.stringify(normalizedArchitecture, null, 2));
+      this.pushDetailedEvent(run.id, "architect", "decision", "Architecture drafted.", [
+        `${normalizedArchitecture.components.length} component${normalizedArchitecture.components.length === 1 ? "" : "s"} outlined`,
+        normalizedArchitecture.risks.length > 0 ? `Key risk: ${normalizedArchitecture.risks[0]}` : "No major risks were reported."
+      ]);
+
+      run.stage = "planning";
+      run.updatedAt = nowIso();
+      this.pushDetailedEvent(run.id, "planner", "status", "Breaking the architecture into execution tasks.", [
+        `${normalizedArchitecture.components.length} component${normalizedArchitecture.components.length === 1 ? "" : "s"} will be sequenced`
+      ]);
+      await this.persist();
+
+      const planning = await this.providers.generateJson<PlanningPayload>(
+        provider,
+        model,
+        PLANNER_PROMPT,
+        JSON.stringify({
+          architecture: normalizedArchitecture,
+          context: JSON.parse(contextInjection)
+        })
+      );
+      const normalizedPlanning = normalizePlanningPayload(planning, normalizedArchitecture);
+      this.recordContractRepair(run.id, "Task Plan", planning, normalizedPlanning);
+      this.attachArtifact(run.id, "plan", "Task Plan", JSON.stringify(normalizedPlanning, null, 2));
+      // this.pushDetailedEvent(run.id, "planner", "decision", "Execution plan ready.", [
+      //   `${normalizedPlanning.tasks.length} task${normalizedPlanning.tasks.length === 1 ? "" : "s"} planned`,
+      //   normalizedPlanning.milestones.length > 0 ? `Next milestone: ${normalizedPlanning.milestones[0]}` : null,
+      //   normalizedPlanning.validation.length > 0 ? `Validation focus: ${normalizedPlanning.validation[0]}` : null
+      // ]);
+      this.pushDetailedEvent(run.id, "planner", "decision", "Execution plan ready.", [
+        ...normalizedPlanning.tasks.map((t, i) =>
+          `Task ${i + 1}: ${t}`
+        ),
+        normalizedPlanning.milestones.length > 0
+          ? `Next milestone: ${normalizedPlanning.milestones[0]}`
+          : null,
+        normalizedPlanning.validation.length > 0
+          ? `Validation focus: ${normalizedPlanning.validation[0]}`
+          : null
+      ]);
+
+      run.stage = "review";
+      run.updatedAt = nowIso();
+      this.pushDetailedEvent(run.id, "critic", "status", "Reviewing the plan for risks and checkpoints.", [
+        "Looking for missing approvals, test focus, and caution areas."
+      ]);
+      await this.persist();
+    } catch (error) {
+      await this.failRun(run.id, error);
+    }
+  }
+
+  private async reviewRun(runId: string): Promise<void> {
+    const run = this.requireRun(runId);
+    const project = this.requireProject(run.projectId);
+    const provider = run.providerId ? this.requireProvider(run.providerId) : undefined;
+    const model = run.model;
+    try {
+      if (!provider || !model) {
+        throw new Error("Select a provider and model before starting a review.");
+      }
+      const review = await this.providers.generateJson<ReviewPayload>(
+        provider,
+        model,
+        REVIEW_PROMPT,
+        JSON.stringify({
+          spec: "normalizedSpec",
+          architecture: "normalizedArchitecture",
+          planning: "normalizedPlanning",
+          context: JSON.parse("contextInjection")
+        })
+      );
+      const normalizedReview = normalizeReviewPayload(review);
+      this.recordContractRepair(run.id, "Execution Checkpoints", review, normalizedReview);
+      this.attachArtifact(run.id, "note", "Execution Checkpoints", JSON.stringify(normalizedReview, null, 2));
+      this.integrateCriticFeedback(run, normalizedReview);
+      this.pushDetailedEvent(run.id, "critic", "decision", "Checkpoints prepared.", [
+        `${normalizedReview.approvals.length} approval checkpoint${normalizedReview.approvals.length === 1 ? "" : "s"}`,
+        normalizedReview.testFocus.length > 0 ? `Test focus: ${normalizedReview.testFocus[0]}` : null,
+        normalizedReview.cautions.length > 0 ? `Main caution: ${normalizedReview.cautions[0]}` : null
+      ]);
+
+      run.stage = "execution";
+      run.updatedAt = nowIso();
+      this.pushDetailedEvent(run.id, "worker", "status", "Preparing the execution workspace.", [
+        `Workspace: ${project.workspacePath}`,
+        provider ? `Provider: ${provider.label}` : null,
+        model ? `Model: ${model}` : null
+      ]);
+      await this.persist();
+    } catch (error) {
+      await this.failRun(run.id, error);
+    }
+  }
+
+  private async testRun(runId: string): Promise<void> {
+    // Implementation for test run
+  }
+
+  private async devopsRun(runId: string): Promise<void> {
+    // Implementation for devops run
+  }
+
+  private async projectRun(runId: string): Promise<void> {
+    // Implementation for project run
+  }
+
+  private async routerFallbackRun(runId: string): Promise<void> {
+    // Implementation for router fallback run
+  }
+
+  private async executeRun(runId: string, directive: ExecutionDirective): Promise<void> {
+    // Implementation for executing the run based on the planned tasks and checkpoints
+    const run = this.requireRun(runId);
+    const project = this.requireProject(run.projectId);
+    const lease = await this.worktrees.prepareLease(project, run.id);
+    const provider = run.providerId ? this.requireProvider(run.providerId) : undefined;
+    const model = run.model;
+    const workspacePath = this.getWorkspacePathForRun(run);
+
+    try {
+      if (!provider || !model) {
+        throw new Error("Execution requires a configured provider and model.");
+      }
+
+      this.state.leases.unshift(lease);
+      run.leaseId = lease.id;
+      run.status = "running";
+      run.stage = "execution";
+      run.updatedAt = nowIso();
+      this.pushDetailedEvent(run.id, "worker", "status", "", ["Inspecting the workspace and gathering focused context."]);
+      await this.persist();
+
+      const planning = this.readStructuredArtifact<PlanningPayload>(
+        run.id,
+        "Task Plan",
+        normalizePlanningPayload
+      );
+      const contextBundle = await this.refreshProjectContext(run.projectId, "execution-plan", workspacePath);
+      this.attachContextArtifacts(run.id, contextBundle);
+      const contextInjection = this.buildContextInjection(run, contextBundle);
+      const workspaceContext = await this.buildTaskWorkspaceContext(
+        run,
+        workspacePath,
+        contextBundle,
+        planning,
+        directive
+      );
+      this.attachArtifact(run.id, "note", "Workspace Context", workspaceContext);
+      this.attachArtifact(run.id, "plan", "Execution Focus", JSON.stringify(directive, null, 2));
+      this.pushDetailedEvent(run.id, "worker", "decision", "Context package prepared for execution.", [
+        `${contextBundle.fileInsights.length} file insight${contextBundle.fileInsights.length === 1 ? "" : "s"} available`,
+        `${contextBundle.update.changedFiles.length} changed file${contextBundle.update.changedFiles.length === 1 ? "" : "s"} detected since the last context refresh`,
+        `Files: ${compactList(contextBundle.context.keyFiles, contextBundle.context.keyFiles.length)}`
+      ]);
+
+      const rawBlueprint = await this.providers.generateJson<ExecutionBlueprintPayload>(
+        provider,
+        model,
+        EXECUTION_PLAN_PROMPT,
+        JSON.stringify({
+          goal: run.goal,
+          spec: this.findArtifactContent(run.id, "Spec"),
+          architecture: this.findArtifactContent(run.id, "Architecture"),
+          plan: this.findArtifactContent(run.id, "Task Plan"),
+          checkpoints: this.findArtifactContent(run.id, "Execution Checkpoints"),
+          context: JSON.parse(contextInjection),
+          workspaceContext,
+          environment: buildExecutionEnvironment(),
+          directive
+        })
+      );
+
+      const blueprint = this.validateExecutionBlueprint(
+        run.id,
+        workspacePath,
+        normalizeExecutionBlueprint(rawBlueprint)
+      );
+      const alignment = this.evaluateAlignment(run, planning, blueprint, directive);
+      this.attachArtifact(run.id, "note", "Task Alignment", JSON.stringify(alignment, null, 2));
+
+      if (alignment.shouldReplan && directive.source !== "adaptive") {
+        this.pushDetailedEvent(run.id, "planner", "status", "Execution actions were weakly aligned, so the plan is being adjusted.", [
+          alignment.remainingTasks.length > 0 ? `Still uncovered: ${compactList(alignment.remainingTasks, alignment.remainingTasks.length)}` : null
+        ]);
+        await this.executeRun(run.id, {
+          reason: "Replan because proposed actions were weakly aligned with the task plan.",
+          focusTasks: alignment.remainingTasks.slice(0, 4),
+          source: "adaptive"
+        });
+        return;
+      }
+
+      this.attachArtifact(run.id, "plan", "Execution Blueprint", JSON.stringify(blueprint, null, 2));
+      this.pushDetailedEvent(run.id, "worker", "decision", "Implementation blueprint is ready.", [
+        blueprint.summary || "The worker selected the next concrete implementation slice.",
+        `${blueprint.files.length} file change${blueprint.files.length === 1 ? "" : "s"} planned`,
+        `${blueprint.commands.length} command${blueprint.commands.length === 1 ? "" : "s"} queued`,
+        alignment.remainingTasks.length > 0 ? `Remaining focus: ${compactList(alignment.remainingTasks, alignment.remainingTasks.length)}` : null
+      ]);
+
+      const generatedFiles = await this.generateExecutionFiles(
+        run,
+        provider,
+        model,
+        workspacePath,
+        workspaceContext,
+        contextInjection,
+        blueprint.files
+      );
+
+      if (generatedFiles.length > 0) {
+        const writePreview = await this.workspace.buildWritePreview(workspacePath, generatedFiles);
+        this.attachArtifact(run.id, "diff", "Proposed File Changes", writePreview);
+        this.pushEvent(
+          run.id,
+          "worker",
+          "decision",
+          formatDetailedMessage(`Prepared a diff preview for ${generatedFiles.length} file${generatedFiles.length === 1 ? "" : "s"}.`, [
+            `Files: ${compactList(generatedFiles.map((file) => file.path), generatedFiles.length)}`
+          ])
+        );
+      }
+
+      const sanitizedCommands = sanitizeExecutionCommands(blueprint.commands, generatedFiles);
+      if (sanitizedCommands.skipped.length > 0) {
+        this.attachArtifact(
+          run.id,
+          "note",
+          "Skipped Commands",
+          sanitizedCommands.skipped.join("\n")
+        );
+        this.pushDetailedEvent(
+          run.id,
+          "worker",
+          "log",
+          `Skipped ${sanitizedCommands.skipped.length} command${sanitizedCommands.skipped.length === 1 ? "" : "s"} that were unsafe or redundant.`,
+          sanitizedCommands.skipped.slice(0, 3)
+        );
+      }
+
+      const actions: QueuedAction[] = [
+        ...(generatedFiles.length > 0
+          ? [
+            {
+              kind: "write-batch" as const,
+              files: generatedFiles
+            }
+          ]
+          : []),
+        ...sanitizedCommands.commands.map<QueuedAction>((command) => ({
+          kind: "shell",
+          command: command.command,
+          reason: command.reason
+        }))
+      ];
+
+      this.attachArtifact(run.id, "plan", "Execution Queue", JSON.stringify(actions, null, 2));
+
+      if (actions.length === 0) {
+        throw new Error(
+          "The selected model did not return any executable file or command actions for this run."
+        );
+      }
+
+      run.status = "waiting_approval";
+      run.updatedAt = nowIso();
+      await this.persist();
+      await this.advanceExecutionQueue(run.id);
+
     } catch (error) {
       await this.failRun(run.id, error);
     }
@@ -3460,121 +3815,6 @@ function normalizeAutonomyDecisionPayload(
     focusTasks: normalizeStringArray(payload.focusTasks, fallback.focusTasks)
   };
 }
-
-// function normalizeStringArray(value: unknown, fallback: string[] = []): string[] {
-//   const normalized = Array.isArray(value)
-//     ? value
-//       .filter((entry): entry is string => typeof entry === "string")
-//       .map((entry) => entry.trim())
-//       .filter(Boolean)
-//     : [];
-
-//   return normalized.length > 0 ? normalized.slice(0, 24) : fallback.slice(0, 24);
-// }
-
-// function normalizeStringArray(value: unknown, fallback: string[] = []): string[] {
-//   let inputArray: unknown[];
-
-//   if (Array.isArray(value)) {
-//     inputArray = value;
-//   } else if (typeof value === "string") {
-//     inputArray = [value];
-//   } else if (value != null) {
-//     // optional: coerce primitives like number/boolean
-//     inputArray = [String(value)];
-//   } else {
-//     inputArray = fallback;
-//   }
-
-//   const normalized = inputArray
-//     .filter((entry): entry is string => typeof entry === "string")
-//     .map((entry) => entry.trim())
-//     .filter(Boolean);
-
-//   // console.warn("Normalized string array:", { normalized });
-//   // return normalized.length > 0
-//   //   ? normalized.slice(0, 24)
-//   //   : fallback.slice(0, 24);
-//   return normalized;
-// }
-
-// function normalizeStringArray(value: unknown, fallback: string[] = []): string[] {
-//   function stringifyIterative(input: unknown): string | null {
-//     if (input == null) return null;
-
-//     // Primitive fast-path
-//     if (typeof input === "string") return input;
-//     if (typeof input === "number" || typeof input === "boolean") {
-//       return String(input);
-//     }
-
-//     const stack: unknown[] = [input];
-//     const result: string[] = [];
-
-//     while (stack.length > 0) {
-//       const current = stack.pop();
-
-//       if (current == null) continue;
-
-//       if (typeof current === "string" || typeof current === "number" || typeof current === "boolean") {
-//         result.push(String(current));
-//         continue;
-//       }
-
-//       if (Array.isArray(current)) {
-//         // push in reverse to preserve order
-//         for (let i = current.length - 1; i >= 0; i--) {
-//           stack.push(current[i]);
-//         }
-//         continue;
-//       }
-
-//       if (typeof current === "object") {
-//         const obj = current as Record<string, unknown>;
-
-//         // Convert object to "key: value" pairs
-//         const entries = Object.entries(obj);
-//         console.warn("Normalizing object entry into string array:", { entries });
-
-//         for (let i = entries.length - 1; i >= 0; i--) {
-//           const [key, val] = entries[i];
-
-//           if (val == null) continue;
-
-//           if (typeof val === "object") {
-//             stack.push(`${key}:`);
-//             stack.push(val);
-//             console.warn("Stack:", { stack });
-//           } else {
-//             result.push(`${key}: ${String(val)}`);
-//             console.warn("Result:", { result }); 
-//           }
-//         }
-//         console.warn("Completed normalizing object into string array:", { result });
-//       }
-//     }
-
-//     return result.join(", ");
-//   }
-
-//   let inputArray: unknown[];
-
-//   if (Array.isArray(value)) {
-//     inputArray = value;
-//   } else if (value != null) {
-//     inputArray = [value];
-//   } else {
-//     inputArray = fallback;
-//   }
-
-//   const normalized = inputArray
-//     .map(stringifyIterative)
-//     .filter((entry): entry is string => typeof entry === "string")
-//     .map((entry) => entry.trim())
-//     .filter(Boolean);
-
-//   return normalized.length > 0 ? normalized : fallback;
-// }
 
 function normalizeStringArray(value: unknown, fallback: string[] = []): string[] {
   function stringify(entry: unknown): string | null {
