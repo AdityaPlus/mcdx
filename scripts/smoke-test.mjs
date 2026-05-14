@@ -16,15 +16,7 @@ const server = createServer(async (request, response) => {
     const system = body.messages?.[0]?.content ?? "";
     const user = body.messages?.[1]?.content ?? "";
 
-    return sendJson(response, {
-      choices: [
-        {
-          message: {
-            content: buildModelResponse(system, user)
-          }
-        }
-      ]
-    });
+    return sendChatCompletion(response, buildModelResponse(system, user), body.stream === true);
   }
 
   response.writeHead(404);
@@ -93,8 +85,8 @@ try {
   console.log("Smoke test passed.");
 } finally {
   server.close();
-  await rm(dataDir, { recursive: true, force: true });
-  await rm(workspacePath, { recursive: true, force: true });
+  await rm(dataDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+  await rm(workspacePath, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
 }
 
 function buildModelResponse(system, user) {
@@ -205,6 +197,39 @@ function buildModelResponse(system, user) {
 function sendJson(response, payload) {
   response.writeHead(200, { "content-type": "application/json" });
   response.end(JSON.stringify(payload));
+}
+
+async function sendChatCompletion(response, content, stream) {
+  if (!stream) {
+    sendJson(response, {
+      choices: [
+        {
+          message: {
+            content
+          }
+        }
+      ]
+    });
+    return;
+  }
+
+  response.writeHead(200, {
+    "content-type": "text/event-stream",
+    "cache-control": "no-cache",
+    connection: "keep-alive"
+  });
+
+  const midpoint = Math.max(1, Math.ceil(content.length / 2));
+  for (const part of [content.slice(0, midpoint), content.slice(midpoint)]) {
+    if (!part) {
+      continue;
+    }
+
+    response.write(`data: ${JSON.stringify({ choices: [{ delta: { content: part } }] })}\n\n`);
+    await delay(5);
+  }
+
+  response.end("data: [DONE]\n\n");
 }
 
 async function readRequestJson(request) {

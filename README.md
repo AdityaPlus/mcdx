@@ -35,6 +35,13 @@ Run the local fake-provider smoke test:
 npm run test:smoke
 ```
 
+Provider chat requests use streaming when the provider supports it and allow a long idle window for slow model generations. You can override the defaults with:
+
+```powershell
+$env:MCODEX_PROVIDER_CHAT_IDLE_TIMEOUT_MS="3600000"
+$env:MCODEX_PROVIDER_DISCOVERY_IDLE_TIMEOUT_MS="30000"
+```
+
 ## Windows Packaging
 
 Build the Windows installer:

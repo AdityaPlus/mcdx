@@ -43,7 +43,21 @@ const defaultProviders: ProviderProfile[] = [
       vision: false
     },
     enabled: true
-  }
+  },
+  {
+    id: "provider_custom",
+    label: "Custom Provider",
+    kind: "lm-studio",
+    endpoint: "http://localhost:8080/v1",
+    defaultModel: "qwen3.6-35b-a3b-q4_k_m",
+    capabilities: {
+      streaming: true,
+      toolCalls: true,
+      jsonMode: true,
+      vision: true
+    },
+    enabled: true
+  },
 ];
 
 const defaultAgentProfiles: AgentProfile[] = [

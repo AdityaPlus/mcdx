@@ -781,6 +781,7 @@ export class CodexCore extends EventEmitter {
       );
 
       const allowedAgents = new Set([
+        "coder_agent",
         "debugger_agent",
         "explainer_agent",
         "architect_agent",
@@ -872,9 +873,9 @@ export class CodexCore extends EventEmitter {
       ]);
 
       switch (agent) {
-        // case "coder_agent":
-        //   await this.codeRun(run.id);
-        //   break;
+        case "coder_agent":
+          await this.codeRun(run.id);
+          break;
 
         case "debugger_agent":
           await this.debugRun(run.id);

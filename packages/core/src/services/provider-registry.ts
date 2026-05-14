@@ -1,4 +1,12 @@
+import { request as httpRequest } from "node:http";
+import { request as httpsRequest } from "node:https";
+import type { IncomingHttpHeaders } from "node:http";
 import type { ProviderKind, ProviderProfile, ProviderTestResult } from "@mcodex/shared";
+
+const DEFAULT_CHAT_IDLE_TIMEOUT_MS = 60 * 60 * 1000;
+const DEFAULT_DISCOVERY_IDLE_TIMEOUT_MS = 30 * 1000;
+const CHAT_IDLE_TIMEOUT_ENV = "MCODEX_PROVIDER_CHAT_IDLE_TIMEOUT_MS";
+const DISCOVERY_IDLE_TIMEOUT_ENV = "MCODEX_PROVIDER_DISCOVERY_IDLE_TIMEOUT_MS";
 
 interface ContentPart {
   type?: string;
@@ -6,30 +14,40 @@ interface ContentPart {
 }
 
 interface ChatCompletionChoice {
+  delta?: {
+    content?: string | ContentPart[];
+  };
   message?: {
     content?: string | ContentPart[];
   };
   text?: string;
 }
 
-interface ChatCompletionResponse {
-  choices?: ChatCompletionChoice[];
-}
-
-interface RequestOptions {
+interface ChatRequestOptions {
   responseFormat?: "json_object";
   temperature?: number;
+}
+
+interface ProviderHttpResponse {
+  status: number;
+  statusText: string;
+  headers: IncomingHttpHeaders;
+  body: string;
 }
 
 export class ProviderRegistry {
   async testConnection(provider: ProviderProfile): Promise<ProviderTestResult> {
     try {
       const url = new URL("models", ensureTrailingSlash(provider.endpoint));
-      const response = await fetch(url, {
-        headers: this.buildHeaders(provider)
+      const headers = this.buildHeaders(provider);
+      headers.set("Accept", "application/json");
+      const response = await requestProvider(url, {
+        method: "GET",
+        headers,
+        timeoutMs: getConfiguredTimeoutMs(DISCOVERY_IDLE_TIMEOUT_ENV, DEFAULT_DISCOVERY_IDLE_TIMEOUT_MS)
       });
 
-      if (!response.ok) {
+      if (!isSuccessfulStatus(response.status)) {
         return {
           ok: false,
           message: `HTTP ${response.status} while listing models.`,
@@ -37,7 +55,7 @@ export class ProviderRegistry {
         };
       }
 
-      const payload = await response.json().catch(() => null);
+      const payload = parseProviderJson(response.body);
       const models = extractModelIds(payload);
 
       return {
@@ -142,7 +160,29 @@ export class ProviderRegistry {
     model: string,
     systemPrompt: string,
     userPrompt: string,
-    options: RequestOptions
+    options: ChatRequestOptions
+  ): Promise<string> {
+    const streaming = provider.capabilities.streaming;
+    console.log("streaming: ", streaming);
+    if (provider.capabilities.streaming) {
+      try {
+        return await this.requestChatContentOnce(provider, model, systemPrompt, userPrompt, options, true);
+      } catch (error) {
+        if (!isLikelyUnsupportedStreamingError(error)) {
+          throw error;
+        }
+      }
+    }
+    return this.requestChatContentOnce(provider, model, systemPrompt, userPrompt, options, false);
+  }
+
+  private async requestChatContentOnce(
+    provider: ProviderProfile,
+    model: string,
+    systemPrompt: string,
+    userPrompt: string,
+    options: ChatRequestOptions,
+    stream: boolean
   ): Promise<string> {
     const url = new URL("chat/completions", ensureTrailingSlash(provider.endpoint));
     const body: Record<string, unknown> = {
@@ -158,21 +198,29 @@ export class ProviderRegistry {
       body.response_format = { type: options.responseFormat };
     }
 
-    const response = await fetch(url, {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        ...this.buildHeaders(provider)
-      },
-      body: JSON.stringify(body)
-    });
-
-    if (!response.ok) {
-      throw new Error(await buildResponseError(response));
+    if (stream) {
+      body.stream = true;
     }
 
-    const data = (await response.json()) as ChatCompletionResponse;
-    const content = extractChoiceContent(data);
+    const headers = this.buildHeaders(provider);
+    headers.set("Content-Type", "application/json");
+    headers.set("Accept", stream ? "text/event-stream, application/json" : "application/json");
+
+    console.log("body: ", JSON.stringify(body));
+    const response = await requestProvider(url, {
+      method: "POST",
+      headers,
+      body: JSON.stringify(body),
+      timeoutMs: getConfiguredTimeoutMs(CHAT_IDLE_TIMEOUT_ENV, DEFAULT_CHAT_IDLE_TIMEOUT_MS)
+    });
+
+    if (!isSuccessfulStatus(response.status)) {
+      throw new ProviderHttpError(response.status, buildResponseError(response));
+    }
+
+    const content = isEventStreamResponse(response)
+      ? extractStreamedChoiceContent(response.body)
+      : extractChoiceContent(parseProviderJson(response.body));
 
     if (!content.trim()) {
       throw new Error("Provider returned an empty response.");
@@ -181,7 +229,7 @@ export class ProviderRegistry {
     return content;
   }
 
-  private buildHeaders(provider: ProviderProfile): HeadersInit {
+  private buildHeaders(provider: ProviderProfile): Headers {
     const headers = new Headers(provider.headers ?? {});
 
     if (provider.apiKeyRef && !headers.has("Authorization")) {
@@ -199,41 +247,96 @@ function ensureTrailingSlash(endpoint: string): string {
   return endpoint.endsWith("/") ? endpoint : `${endpoint}/`;
 }
 
-async function buildResponseError(response: Response): Promise<string> {
-  let details = "";
-
-  try {
-    details = await response.text();
-  } catch {
-    details = "";
-  }
-
+function buildResponseError(response: ProviderHttpResponse): string {
+  const details = response.body.trim();
+  const statusText = response.statusText ? ` ${response.statusText}` : "";
   const suffix = details ? `: ${details.slice(0, 240)}` : ".";
-  return `Provider returned HTTP ${response.status}${suffix}`;
+  return `Provider returned HTTP ${response.status}${statusText}${suffix}`;
 }
 
-function extractChoiceContent(data: ChatCompletionResponse): string {
-  const choice = data.choices?.[0];
+function extractChoiceContent(data: unknown): string {
+  if (!data || typeof data !== "object") {
+    return "";
+  }
+
+  const choices = Reflect.get(data, "choices");
+  if (!Array.isArray(choices)) {
+    return "";
+  }
+
+  const choice = choices[0] as ChatCompletionChoice | undefined;
 
   if (!choice) {
     return "";
   }
 
-  if (typeof choice.message?.content === "string") {
-    return choice.message.content;
+  const deltaContent = extractContentValue(choice.delta?.content);
+
+  if (deltaContent) {
+    return deltaContent;
   }
 
-  if (Array.isArray(choice.message?.content)) {
-    return choice.message.content
+  const messageContent = extractContentValue(choice.message?.content);
+
+  return messageContent || choice.text || "";
+}
+
+function extractContentValue(content: string | ContentPart[] | undefined): string {
+  if (typeof content === "string") {
+    return content;
+  }
+
+  if (Array.isArray(content)) {
+    return content
       .map((part) => (typeof part === "string" ? part : part.text ?? ""))
       .join("");
   }
 
-  if (typeof choice.text === "string") {
-    return choice.text;
-  }
-
   return "";
+}
+
+function extractStreamedChoiceContent(body: string): string {
+  return extractSseDataPayloads(body)
+    .map((payload) => {
+      if (payload === "[DONE]") {
+        return "";
+      }
+
+      return extractChoiceContent(parseProviderJson(payload));
+    })
+    .join("");
+}
+
+function extractSseDataPayloads(body: string): string[] {
+  return body
+    .replace(/\r\n/g, "\n")
+    .split(/\n\n+/)
+    .flatMap((event) => {
+      const dataLines = event
+        .split("\n")
+        .filter((line) => line.startsWith("data:"))
+        .map((line) => line.slice("data:".length).trimStart());
+
+      return dataLines.length ? [dataLines.join("\n").trim()] : [];
+    });
+}
+
+function isEventStreamResponse(response: ProviderHttpResponse): boolean {
+  const contentType = getHeaderValue(response.headers, "content-type").toLowerCase();
+  return contentType.includes("text/event-stream") || response.body.trimStart().startsWith("data:");
+}
+
+function getHeaderValue(headers: IncomingHttpHeaders, name: string): string {
+  const value = headers[name.toLowerCase()];
+  return Array.isArray(value) ? value.join(", ") : value ?? "";
+}
+
+function parseProviderJson(content: string): unknown {
+  try {
+    return JSON.parse(content);
+  } catch {
+    return null;
+  }
 }
 
 function extractModelIds(payload: unknown): string[] {
@@ -282,5 +385,115 @@ function parseJsonPayload<T>(content: string): T {
     }
 
     throw new Error("Provider returned non-JSON content.");
+  }
+}
+
+function requestProvider(
+  url: URL,
+  options: {
+    method: "GET" | "POST";
+    headers: Headers;
+    body?: string;
+    timeoutMs: number;
+  }
+): Promise<ProviderHttpResponse> {
+  return new Promise((resolve, reject) => {
+    if (url.protocol !== "http:" && url.protocol !== "https:") {
+      reject(new Error(`Unsupported provider protocol: ${url.protocol}`));
+      return;
+    }
+
+    const headers = headersToRecord(options.headers);
+
+    if (options.body && !hasHeader(headers, "content-length")) {
+      headers["content-length"] = Buffer.byteLength(options.body).toString();
+    }
+
+    const request = (url.protocol === "https:" ? httpsRequest : httpRequest)(
+      url,
+      {
+        method: options.method,
+        headers,
+        agent: false
+      },
+      (response) => {
+        let body = "";
+        response.setEncoding("utf8");
+        response.on("data", (chunk: string) => {
+          body += chunk;
+        });
+        response.on("end", () => {
+          resolve({
+            status: response.statusCode ?? 0,
+            statusText: response.statusMessage ?? "",
+            headers: response.headers,
+            body
+          });
+        });
+        response.on("error", reject);
+      }
+    );
+
+    request.setTimeout(options.timeoutMs, () => {
+      request.destroy(
+        new Error(
+          `Provider request timed out after ${formatDuration(options.timeoutMs)} without network activity.`
+        )
+      );
+    });
+    request.on("error", reject);
+
+    if (options.body) {
+      request.write(options.body);
+    }
+
+    request.end();
+  });
+}
+
+function headersToRecord(headers: Headers): Record<string, string> {
+  const record: Record<string, string> = {};
+  headers.forEach((value, key) => {
+    record[key] = value;
+  });
+  return record;
+}
+
+function hasHeader(headers: Record<string, string>, name: string): boolean {
+  const normalizedName = name.toLowerCase();
+  return Object.keys(headers).some((headerName) => headerName.toLowerCase() === normalizedName);
+}
+
+function isSuccessfulStatus(status: number): boolean {
+  return status >= 200 && status < 300;
+}
+
+function getConfiguredTimeoutMs(envName: string, fallbackMs: number): number {
+  const value = process.env[envName];
+  const parsed = value ? Number.parseInt(value, 10) : Number.NaN;
+  return Number.isFinite(parsed) && parsed > 0 ? parsed : fallbackMs;
+}
+
+function formatDuration(ms: number): string {
+  const seconds = Math.round(ms / 1000);
+
+  if (seconds >= 3600) {
+    return `${Math.round(seconds / 3600)} hour(s)`;
+  }
+
+  if (seconds >= 60) {
+    return `${Math.round(seconds / 60)} minute(s)`;
+  }
+
+  return `${seconds} second(s)`;
+}
+
+function isLikelyUnsupportedStreamingError(error: unknown): boolean {
+  return error instanceof ProviderHttpError && [400, 404, 405, 415, 422].includes(error.status);
+}
+
+class ProviderHttpError extends Error {
+  constructor(readonly status: number, message: string) {
+    super(message);
   }
 }

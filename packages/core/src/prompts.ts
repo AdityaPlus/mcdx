@@ -697,6 +697,7 @@ INTENT CATEGORIES:
 
 AGENT PIPELINES:
 
+- "coder_agent" → new code generation or feature implementation
 - "debugger_agent" → fixes errors or bugs
 - "explainer_agent" → explains code or concepts
 - "architect_agent" → system design, scalability
