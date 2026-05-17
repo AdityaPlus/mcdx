@@ -1,0 +1,741 @@
+import { AsyncLocalStorage } from "node:async_hooks";
+import { request as httpRequest } from "node:http";
+import { request as httpsRequest } from "node:https";
+import type { IncomingHttpHeaders } from "node:http";
+import type { ProviderKind, ProviderProfile, ProviderTestResult } from "@mcodex/shared";
+
+const DEFAULT_CHAT_IDLE_TIMEOUT_MS = 60 * 60 * 1000;
+const DEFAULT_DISCOVERY_IDLE_TIMEOUT_MS = 30 * 1000;
+const CHAT_IDLE_TIMEOUT_ENV = "MCODEX_PROVIDER_CHAT_IDLE_TIMEOUT_MS";
+const DISCOVERY_IDLE_TIMEOUT_ENV = "MCODEX_PROVIDER_DISCOVERY_IDLE_TIMEOUT_MS";
+
+interface ContentPart {
+  type?: string;
+  text?: string;
+}
+
+interface ChatCompletionChoice {
+  delta?: {
+    content?: string | ContentPart[];
+  };
+  message?: {
+    content?: string | ContentPart[];
+  };
+  text?: string;
+}
+
+interface ChatRequestOptions {
+  responseFormat?: "json_object";
+  temperature?: number;
+}
+
+interface ProviderHttpResponse {
+  status: number;
+  statusText: string;
+  headers: IncomingHttpHeaders;
+  body: string;
+}
+
+interface ProviderHttpChunkContext {
+  status: number;
+  statusText: string;
+  headers: IncomingHttpHeaders;
+}
+
+export interface ProviderStreamEvent {
+  type: "start" | "chunk" | "end";
+  provider: ProviderProfile;
+  model: string;
+  activity: ProviderActivity;
+  contentLength?: number;
+}
+
+export interface ProviderActivity {
+  title: string;
+  detail: string;
+}
+
+export type ProviderStreamHandler = (event: ProviderStreamEvent) => void;
+
+export class ProviderRegistry {
+  private readonly streamHandlers = new AsyncLocalStorage<ProviderStreamHandler>();
+
+  async withStreamHandler<T>(
+    handler: ProviderStreamHandler,
+    task: () => Promise<T>
+  ): Promise<T> {
+    return this.streamHandlers.run(handler, task);
+  }
+
+  async testConnection(provider: ProviderProfile): Promise<ProviderTestResult> {
+    try {
+      const url = new URL("models", ensureTrailingSlash(provider.endpoint));
+      const headers = this.buildHeaders(provider);
+      headers.set("Accept", "application/json");
+      const response = await requestProvider(url, {
+        method: "GET",
+        headers,
+        timeoutMs: getConfiguredTimeoutMs(DISCOVERY_IDLE_TIMEOUT_ENV, DEFAULT_DISCOVERY_IDLE_TIMEOUT_MS)
+      });
+
+      if (!isSuccessfulStatus(response.status)) {
+        return {
+          ok: false,
+          message: `HTTP ${response.status} while listing models.`,
+          models: []
+        };
+      }
+
+      const payload = parseProviderJson(response.body);
+      const models = extractModelIds(payload);
+
+      return {
+        ok: true,
+        message: models.length
+          ? `Provider responded successfully. Found ${models.length} model(s).`
+          : "Provider responded successfully.",
+        models
+      };
+    } catch (error) {
+      return {
+        ok: false,
+        message: error instanceof Error ? error.message : "Unknown provider error.",
+        models: []
+      };
+    }
+  }
+
+  async generateJson<T>(
+    provider: ProviderProfile,
+    model: string,
+    systemPrompt: string,
+    userPrompt: string
+  ): Promise<T> {
+    const attempts: Array<{ prompt: string; responseFormat?: "json_object" }> = [
+      { prompt: systemPrompt, responseFormat: "json_object" },
+      { prompt: `${systemPrompt}\nReturn valid JSON only. Do not include markdown fences.` },
+      {
+        prompt:
+          `${systemPrompt}\n` +
+          "Return only a JSON object with double-quoted keys. Do not add commentary before or after the JSON."
+      }
+    ];
+
+    const failures: string[] = [];
+
+    for (const attempt of attempts) {
+      try {
+        const content = await this.requestChatContent(provider, model, attempt.prompt, userPrompt, {
+          responseFormat: attempt.responseFormat,
+          temperature: 0.2
+        });
+        return parseJsonPayload<T>(content);
+      } catch (error) {
+        failures.push(error instanceof Error ? error.message : "Unknown JSON generation error.");
+      }
+    }
+
+    throw new Error(
+      failures[failures.length - 1] ?? "Provider returned unusable JSON content."
+    );
+  }
+
+  async generateText(
+    provider: ProviderProfile,
+    model: string,
+    systemPrompt: string,
+    userPrompt: string
+  ): Promise<string> {
+    const attempts = [
+      systemPrompt,
+      `${systemPrompt}\nReturn only the requested plain text. Do not include markdown fences or commentary.`
+    ];
+
+    const failures: string[] = [];
+
+    for (const prompt of attempts) {
+      try {
+        const content = await this.requestChatContent(provider, model, prompt, userPrompt, {
+          temperature: 0.2
+        });
+        const normalized = stripCodeFences(content).trimEnd();
+        if (normalized) {
+          return normalized;
+        }
+      } catch (error) {
+        failures.push(error instanceof Error ? error.message : "Unknown text generation error.");
+      }
+    }
+
+    throw new Error(failures[failures.length - 1] ?? "Provider returned empty text content.");
+  }
+
+  inferCapabilities(kind: ProviderKind): ProviderProfile["capabilities"] {
+    switch (kind) {
+      case "openai-cloud":
+      case "openai-compatible":
+        return { streaming: true, toolCalls: true, jsonMode: true, vision: true };
+      case "anthropic":
+      case "gemini":
+        return { streaming: true, toolCalls: true, jsonMode: true, vision: true };
+      case "ollama":
+      case "lm-studio":
+        return { streaming: true, toolCalls: false, jsonMode: true, vision: false };
+      default:
+        return { streaming: true, toolCalls: false, jsonMode: true, vision: false };
+    }
+  }
+
+  private async requestChatContent(
+    provider: ProviderProfile,
+    model: string,
+    systemPrompt: string,
+    userPrompt: string,
+    options: ChatRequestOptions
+  ): Promise<string> {
+    if (provider.capabilities.streaming) {
+      try {
+        return await this.requestChatContentOnce(provider, model, systemPrompt, userPrompt, options, true);
+      } catch (error) {
+        if (!isLikelyUnsupportedStreamingError(error)) {
+          throw error;
+        }
+      }
+    }
+    return this.requestChatContentOnce(provider, model, systemPrompt, userPrompt, options, false);
+  }
+
+  private async requestChatContentOnce(
+    provider: ProviderProfile,
+    model: string,
+    systemPrompt: string,
+    userPrompt: string,
+    options: ChatRequestOptions,
+    stream: boolean
+  ): Promise<string> {
+    const url = new URL("chat/completions", ensureTrailingSlash(provider.endpoint));
+    const body: Record<string, unknown> = {
+      model,
+      temperature: options.temperature ?? 0.2,
+      messages: [
+        { role: "system", content: systemPrompt },
+        { role: "user", content: userPrompt }
+      ]
+    };
+
+    if (options.responseFormat) {
+      body.response_format = { type: options.responseFormat };
+    }
+
+    if (stream) {
+      body.stream = true;
+    }
+
+    const headers = this.buildHeaders(provider);
+    headers.set("Content-Type", "application/json");
+    headers.set("Accept", stream ? "text/event-stream, application/json" : "application/json");
+
+    const activity = describeProviderActivity(systemPrompt, userPrompt);
+    const streamHandler = stream ? this.streamHandlers.getStore() : undefined;
+    const streamParser = streamHandler
+      ? createSseContentParser((content) => {
+        streamHandler({ type: "chunk", provider, model, activity, contentLength: content.length });
+      })
+      : undefined;
+    let shouldParseStream = false;
+    let response: ProviderHttpResponse;
+
+    streamHandler?.({ type: "start", provider, model, activity });
+
+    try {
+      response = await requestProvider(url, {
+        method: "POST",
+        headers,
+        body: JSON.stringify(body),
+        timeoutMs: getConfiguredTimeoutMs(CHAT_IDLE_TIMEOUT_ENV, DEFAULT_CHAT_IDLE_TIMEOUT_MS),
+        onChunk: streamParser
+          ? (chunk, context) => {
+            if (!isSuccessfulStatus(context.status)) {
+              return;
+            }
+
+            shouldParseStream ||= isEventStreamChunk(context.headers, chunk);
+            if (shouldParseStream) {
+              streamParser.push(chunk);
+            }
+          }
+          : undefined
+      });
+    } finally {
+      streamParser?.flush();
+      streamHandler?.({ type: "end", provider, model, activity });
+    }
+
+    if (!isSuccessfulStatus(response.status)) {
+      throw new ProviderHttpError(response.status, buildResponseError(response));
+    }
+
+    const content = isEventStreamResponse(response)
+      ? extractStreamedChoiceContent(response.body)
+      : extractChoiceContent(parseProviderJson(response.body));
+
+    if (!content.trim()) {
+      throw new Error("Provider returned an empty response.");
+    }
+
+    return content;
+  }
+
+  private buildHeaders(provider: ProviderProfile): Headers {
+    const headers = new Headers(provider.headers ?? {});
+
+    if (provider.apiKeyRef && !headers.has("Authorization")) {
+      const apiKey = process.env[provider.apiKeyRef];
+      if (apiKey) {
+        headers.set("Authorization", `Bearer ${apiKey}`);
+      }
+    }
+
+    return headers;
+  }
+}
+
+function ensureTrailingSlash(endpoint: string): string {
+  return endpoint.endsWith("/") ? endpoint : `${endpoint}/`;
+}
+
+function buildResponseError(response: ProviderHttpResponse): string {
+  const details = response.body.trim();
+  const statusText = response.statusText ? ` ${response.statusText}` : "";
+  const suffix = details ? `: ${details.slice(0, 240)}` : ".";
+  return `Provider returned HTTP ${response.status}${statusText}${suffix}`;
+}
+
+function extractChoiceContent(data: unknown): string {
+  if (!data || typeof data !== "object") {
+    return "";
+  }
+
+  const choices = Reflect.get(data, "choices");
+  if (!Array.isArray(choices)) {
+    return "";
+  }
+
+  const choice = choices[0] as ChatCompletionChoice | undefined;
+
+  if (!choice) {
+    return "";
+  }
+
+  const deltaContent = extractContentValue(choice.delta?.content);
+
+  if (deltaContent) {
+    return deltaContent;
+  }
+
+  const messageContent = extractContentValue(choice.message?.content);
+
+  return messageContent || choice.text || "";
+}
+
+function extractContentValue(content: string | ContentPart[] | undefined): string {
+  if (typeof content === "string") {
+    return content;
+  }
+
+  if (Array.isArray(content)) {
+    return content
+      .map((part) => (typeof part === "string" ? part : part.text ?? ""))
+      .join("");
+  }
+
+  return "";
+}
+
+function extractStreamedChoiceContent(body: string): string {
+  return extractSseDataPayloads(body)
+    .map((payload) => {
+      if (payload === "[DONE]") {
+        return "";
+      }
+
+      return extractChoiceContent(parseProviderJson(payload));
+    })
+    .join("");
+}
+
+function extractSseDataPayloads(body: string): string[] {
+  return body
+    .replace(/\r\n/g, "\n")
+    .split(/\n\n+/)
+    .flatMap((event) => {
+      const dataLines = event
+        .split("\n")
+        .filter((line) => line.startsWith("data:"))
+        .map((line) => line.slice("data:".length).trimStart());
+
+      return dataLines.length ? [dataLines.join("\n").trim()] : [];
+    });
+}
+
+function createSseContentParser(onContent: (content: string) => void): {
+  push(chunk: string): void;
+  flush(): void;
+} {
+  let buffer = "";
+
+  const processEvent = (event: string) => {
+    const payloads = extractSseDataPayloads(`${event}\n\n`);
+
+    for (const payload of payloads) {
+      if (payload === "[DONE]") {
+        continue;
+      }
+
+      const content = extractChoiceContent(parseProviderJson(payload));
+      if (content) {
+        onContent(content);
+      }
+    }
+  };
+
+  return {
+    push(chunk) {
+      buffer += chunk.replace(/\r\n/g, "\n");
+
+      let separatorIndex = buffer.indexOf("\n\n");
+      while (separatorIndex !== -1) {
+        const event = buffer.slice(0, separatorIndex);
+        buffer = buffer.slice(separatorIndex + 2);
+        processEvent(event);
+        separatorIndex = buffer.indexOf("\n\n");
+      }
+    },
+    flush() {
+      const event = buffer.trim();
+      buffer = "";
+      if (event) {
+        processEvent(event);
+      }
+    }
+  };
+}
+
+function isEventStreamResponse(response: ProviderHttpResponse): boolean {
+  const contentType = getHeaderValue(response.headers, "content-type").toLowerCase();
+  return contentType.includes("text/event-stream") || response.body.trimStart().startsWith("data:");
+}
+
+function isEventStreamChunk(headers: IncomingHttpHeaders, chunk: string): boolean {
+  const contentType = getHeaderValue(headers, "content-type").toLowerCase();
+  return contentType.includes("text/event-stream") || chunk.trimStart().startsWith("data:");
+}
+
+function getHeaderValue(headers: IncomingHttpHeaders, name: string): string {
+  const value = headers[name.toLowerCase()];
+  return Array.isArray(value) ? value.join(", ") : value ?? "";
+}
+
+function parseProviderJson(content: string): unknown {
+  try {
+    return JSON.parse(content);
+  } catch {
+    return null;
+  }
+}
+
+function describeProviderActivity(systemPrompt: string, userPrompt: string): ProviderActivity {
+  const normalizedPrompt = systemPrompt.toLowerCase();
+  const payload = parseProviderJson(userPrompt);
+
+  if (normalizedPrompt.includes("software engineering request orchestrator")) {
+    return {
+      title: "Understanding the request",
+      detail: "Classifying intent and choosing the right agent pipeline."
+    };
+  }
+
+  if (normalizedPrompt.includes("senior product manager")) {
+    return {
+      title: "Drafting the specification",
+      detail: "Turning the request into goals, constraints, and acceptance criteria."
+    };
+  }
+
+  if (normalizedPrompt.includes("senior software architect")) {
+    return {
+      title: "Designing the architecture",
+      detail: "Mapping components, data flow, risks, and rollout steps."
+    };
+  }
+
+  if (normalizedPrompt.includes("senior engineering planner")) {
+    return {
+      title: "Building the task plan",
+      detail: "Breaking the implementation into milestones and validation steps."
+    };
+  }
+
+  if (normalizedPrompt.includes("senior software engineering critic")) {
+    return {
+      title: "Reviewing risks and checkpoints",
+      detail: "Checking approval points, test focus, and implementation cautions."
+    };
+  }
+
+  if (normalizedPrompt.includes("execution-planning agent")) {
+    return {
+      title: "Planning execution",
+      detail: "Choosing concrete workspace tasks and validation steps."
+    };
+  }
+
+  if (normalizedPrompt.includes("design the next implementation move")) {
+    return {
+      title: "Selecting implementation actions",
+      detail: "Choosing files, commands, and validation for the next work slice."
+    };
+  }
+
+  if (normalizedPrompt.includes("generate exactly one file")) {
+    const file = readNestedString(payload, ["file", "path"]);
+    const reason = readNestedString(payload, ["file", "reason"]) || readNestedString(payload, ["file", "purpose"]);
+    return {
+      title: file ? `Drafting ${file}` : "Drafting a workspace file",
+      detail: reason || "Generating the file content for the planned change."
+    };
+  }
+
+  if (normalizedPrompt.includes("self-healing worker")) {
+    return {
+      title: "Preparing a repair",
+      detail: "Diagnosing the failed step and planning a focused self-heal action."
+    };
+  }
+
+  if (normalizedPrompt.includes("release-summary agent")) {
+    return {
+      title: "Summarizing the run",
+      detail: "Collecting what changed, how to run it, and any remaining work."
+    };
+  }
+
+  if (normalizedPrompt.includes("autonomous completion assessor")) {
+    return {
+      title: "Checking completion",
+      detail: "Deciding whether another autonomous pass is needed."
+    };
+  }
+
+  if (normalizedPrompt.includes("critic agent in a codex-style desktop app")) {
+    return {
+      title: "Reviewing the workspace",
+      detail: "Reading project context and producing actionable findings."
+    };
+  }
+
+  if (normalizedPrompt.includes("explainer agent")) {
+    return {
+      title: "Preparing the answer",
+      detail: "Using project context to answer without changing files."
+    };
+  }
+
+  if (normalizedPrompt.includes("project-intelligence agent")) {
+    return {
+      title: "Analyzing the project",
+      detail: "Reading workspace context and preparing a project-specific report."
+    };
+  }
+
+  if (normalizedPrompt.includes("qa reporting agent")) {
+    return {
+      title: "Preparing QA findings",
+      detail: "Reviewing validation results and summarizing issues."
+    };
+  }
+
+  return {
+    title: "Consulting the model",
+    detail: "Waiting for the provider to finish this reasoning step."
+  };
+}
+
+function readNestedString(value: unknown, path: string[]): string {
+  let current = value;
+
+  for (const key of path) {
+    if (!current || typeof current !== "object") {
+      return "";
+    }
+
+    current = Reflect.get(current, key);
+  }
+
+  return typeof current === "string" ? current.trim() : "";
+}
+
+function extractModelIds(payload: unknown): string[] {
+  if (!payload || typeof payload !== "object") {
+    return [];
+  }
+
+  const data = Reflect.get(payload, "data");
+  if (!Array.isArray(data)) {
+    return [];
+  }
+
+  const modelIds = data
+    .map((entry) => {
+      if (!entry || typeof entry !== "object") {
+        return "";
+      }
+
+      const id = Reflect.get(entry, "id");
+      return typeof id === "string" ? id : "";
+    })
+    .filter(Boolean);
+
+  return Array.from(new Set(modelIds)).sort((left, right) => left.localeCompare(right));
+}
+
+function stripCodeFences(content: string): string {
+  const fenced = content.match(/^```[^\n]*\n([\s\S]*?)\n```$/);
+  return fenced ? fenced[1] : content;
+}
+
+function parseJsonPayload<T>(content: string): T {
+  try {
+    return JSON.parse(content) as T;
+  } catch {
+    const codeBlock = content.match(/```(?:json)?\s*([\s\S]*?)```/i)?.[1];
+    if (codeBlock) {
+      return JSON.parse(codeBlock) as T;
+    }
+
+    const start = content.indexOf("{");
+    const end = content.lastIndexOf("}");
+
+    if (start !== -1 && end !== -1 && end > start) {
+      return JSON.parse(content.slice(start, end + 1)) as T;
+    }
+
+    throw new Error("Provider returned non-JSON content.");
+  }
+}
+
+function requestProvider(
+  url: URL,
+  options: {
+    method: "GET" | "POST";
+    headers: Headers;
+    body?: string;
+    timeoutMs: number;
+    onChunk?: (chunk: string, context: ProviderHttpChunkContext) => void;
+  }
+): Promise<ProviderHttpResponse> {
+  return new Promise((resolve, reject) => {
+    if (url.protocol !== "http:" && url.protocol !== "https:") {
+      reject(new Error(`Unsupported provider protocol: ${url.protocol}`));
+      return;
+    }
+
+    const headers = headersToRecord(options.headers);
+
+    if (options.body && !hasHeader(headers, "content-length")) {
+      headers["content-length"] = Buffer.byteLength(options.body).toString();
+    }
+
+    const request = (url.protocol === "https:" ? httpsRequest : httpRequest)(
+      url,
+      {
+        method: options.method,
+        headers,
+        agent: false
+      },
+      (response) => {
+        let body = "";
+        response.setEncoding("utf8");
+        response.on("data", (chunk: string) => {
+          body += chunk;
+          options.onChunk?.(chunk, {
+            status: response.statusCode ?? 0,
+            statusText: response.statusMessage ?? "",
+            headers: response.headers
+          });
+        });
+        response.on("end", () => {
+          resolve({
+            status: response.statusCode ?? 0,
+            statusText: response.statusMessage ?? "",
+            headers: response.headers,
+            body
+          });
+        });
+        response.on("error", reject);
+      }
+    );
+
+    request.setTimeout(options.timeoutMs, () => {
+      request.destroy(
+        new Error(
+          `Provider request timed out after ${formatDuration(options.timeoutMs)} without network activity.`
+        )
+      );
+    });
+    request.on("error", reject);
+
+    if (options.body) {
+      request.write(options.body);
+    }
+
+    request.end();
+  });
+}
+
+function headersToRecord(headers: Headers): Record<string, string> {
+  const record: Record<string, string> = {};
+  headers.forEach((value, key) => {
+    record[key] = value;
+  });
+  return record;
+}
+
+function hasHeader(headers: Record<string, string>, name: string): boolean {
+  const normalizedName = name.toLowerCase();
+  return Object.keys(headers).some((headerName) => headerName.toLowerCase() === normalizedName);
+}
+
+function isSuccessfulStatus(status: number): boolean {
+  return status >= 200 && status < 300;
+}
+
+function getConfiguredTimeoutMs(envName: string, fallbackMs: number): number {
+  const value = process.env[envName];
+  const parsed = value ? Number.parseInt(value, 10) : Number.NaN;
+  return Number.isFinite(parsed) && parsed > 0 ? parsed : fallbackMs;
+}
+
+function formatDuration(ms: number): string {
+  const seconds = Math.round(ms / 1000);
+
+  if (seconds >= 3600) {
+    return `${Math.round(seconds / 3600)} hour(s)`;
+  }
+
+  if (seconds >= 60) {
+    return `${Math.round(seconds / 60)} minute(s)`;
+  }
+
+  return `${seconds} second(s)`;
+}
+
+function isLikelyUnsupportedStreamingError(error: unknown): boolean {
+  return error instanceof ProviderHttpError && [400, 404, 405, 415, 422].includes(error.status);
+}
+
+class ProviderHttpError extends Error {
+  constructor(readonly status: number, message: string) {
+    super(message);
+  }
+}

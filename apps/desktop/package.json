@@ -1,0 +1,58 @@
+{
+  "name": "@mcodex/desktop",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Windows-first Codex-style desktop app for orchestrating local and cloud coding runs.",
+  "author": "Aditya",
+  "license": "UNLICENSED",
+  "main": "./dist/main.js",
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "dev": "concurrently -k \"tsc -p tsconfig.json --watch --preserveWatchOutput\" \"wait-on tcp:5173 dist/main.js && cross-env VITE_DEV_SERVER_URL=http://localhost:5173 electron .\"",
+    "package:win": "electron-builder --win nsis",
+    "start": "electron .",
+    "typecheck": "tsc -p tsconfig.json"
+  },
+  "dependencies": {
+    "@mcodex/core": "0.1.0",
+    "@mcodex/shared": "0.1.0"
+  },
+  "devDependencies": {
+    "cross-env": "^10.0.0",
+    "electron": "41.1.1",
+    "electron-builder": "^26.0.12",
+    "wait-on": "^8.0.3"
+  },
+  "build": {
+    "appId": "com.mcodex.desktop",
+    "productName": "mCodex",
+    "electronVersion": "41.1.1",
+    "directories": {
+      "output": "release"
+    },
+    "files": [
+      "dist/**/*",
+      "preload.cjs",
+      "package.json"
+    ],
+    "extraResources": [
+      {
+        "from": "../ui/dist",
+        "to": "ui/dist"
+      }
+    ],
+    "win": {
+      "icon": "build/icon.ico",
+      "artifactName": "mCodex-${version}-Setup.${ext}",
+      "target": [
+        "nsis"
+      ],
+      "signAndEditExecutable": false
+    },
+    "nsis": {
+      "oneClick": false,
+      "allowToChangeInstallationDirectory": true
+    }
+  }
+}
