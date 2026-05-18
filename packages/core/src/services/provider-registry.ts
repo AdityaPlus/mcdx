@@ -42,6 +42,39 @@ interface ProviderHttpChunkContext {
   headers: IncomingHttpHeaders;
 }
 
+export interface ChatMessage {
+  role: "system" | "user" | "assistant";
+  content?: string;
+  tool_calls?: Array<{
+    id: string;
+    type: string;
+    function: {
+      name: string;
+      arguments: string;
+    };
+  }>;
+}
+
+export interface ToolCallResult {
+  tool_call_id: string;
+  tool: string;
+  content: string;
+  isError: boolean;
+}
+
+export interface ToolCallRequest {
+  id: string;
+  name: string;
+  arguments: string;
+}
+
+export class ToolCallError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "ToolCallError";
+  }
+}
+
 export interface ProviderStreamEvent {
   type: "start" | "chunk" | "end";
   provider: ProviderProfile;
@@ -298,6 +331,316 @@ export class ProviderRegistry {
 
     return headers;
   }
+
+  async generateWithTools(
+    provider: ProviderProfile,
+    model: string,
+    systemPrompt: string,
+    messages: ChatMessage[],
+    tools: Array<Record<string, unknown>>,
+    maxTurns: number
+  ): Promise<{
+    content: string;
+    toolCalls: ToolCallRequest[];
+    needsToolResults: boolean;
+  }> {
+    let currentMessages: ChatMessage[] = [
+      { role: "system", content: systemPrompt },
+      ...messages.filter((m) => m.role !== "system")
+    ];
+
+    for (let turn = 0; turn < maxTurns; turn++) {
+      const content = await this.requestChatContentWithTools(provider, model, currentMessages, tools);
+
+      const parsed = parseToolCallResponse(content);
+
+      if (parsed.toolCalls.length > 0) {
+        return {
+          content: "",
+          toolCalls: parsed.toolCalls,
+          needsToolResults: true
+        };
+      }
+
+      if (parsed.content) {
+        return {
+          content: parsed.content,
+          toolCalls: [],
+          needsToolResults: false
+        };
+      }
+
+      currentMessages.push({
+        role: "assistant",
+        content: "[Empty response. Please respond with text or tool calls.]"
+      });
+    }
+
+    throw new ToolCallError("Model exceeded max tool turns without producing a final response.");
+  }
+
+  async generateWithToolsStreaming(
+    provider: ProviderProfile,
+    model: string,
+    systemPrompt: string,
+    messages: ChatMessage[],
+    tools: Array<Record<string, unknown>>,
+    maxTurns: number,
+    onChunk: (text: string) => void
+  ): Promise<{
+    content: string;
+    toolCalls: ToolCallRequest[];
+    needsToolResults: boolean;
+  }> {
+    let currentMessages: ChatMessage[] = [
+      { role: "system", content: systemPrompt },
+      ...messages.filter((m) => m.role !== "system")
+    ];
+
+    let accumulated = "";
+
+    for (let turn = 0; turn < maxTurns; turn++) {
+      accumulated = await this.requestChatContentWithToolsStreaming(
+        provider, model, currentMessages, tools, onChunk
+      );
+
+      const parsed = parseToolCallResponse(accumulated);
+
+      if (parsed.toolCalls.length > 0) {
+        return {
+          content: "",
+          toolCalls: parsed.toolCalls,
+          needsToolResults: true
+        };
+      }
+
+      if (accumulated.trim()) {
+        return {
+          content: accumulated.trim(),
+          toolCalls: [],
+          needsToolResults: false
+        };
+      }
+
+      currentMessages.push({
+        role: "assistant",
+        content: "[Empty response. Please respond with text or tool calls.]"
+      });
+    }
+
+    throw new ToolCallError("Model exceeded max tool turns without producing a final response.");
+  }
+
+  private async requestChatContentWithTools(
+    provider: ProviderProfile,
+    model: string,
+    messages: ChatMessage[],
+    tools: Array<Record<string, unknown>>
+  ): Promise<string> {
+    if (provider.capabilities.streaming) {
+      try {
+        return await this.requestWithToolsOnce(provider, model, messages, tools, true);
+      } catch (error) {
+        if (!isLikelyUnsupportedStreamingError(error)) {
+          throw error;
+        }
+      }
+    }
+    return this.requestWithToolsOnce(provider, model, messages, tools, false);
+  }
+
+  private async requestWithToolsOnce(
+    provider: ProviderProfile,
+    model: string,
+    messages: ChatMessage[],
+    tools: Array<Record<string, unknown>>,
+    stream: boolean
+  ): Promise<string> {
+    const url = new URL("chat/completions", ensureTrailingSlash(provider.endpoint));
+    const body: Record<string, unknown> = {
+      model,
+      temperature: 0.2,
+      messages: messages.map((m) => ({
+        role: m.role,
+        content: m.content,
+        tool_calls: m.tool_calls
+      })),
+      tools: tools.map((t) => ({
+        type: "function",
+        function: t as { name: string; description: string; parameters: Record<string, unknown> }
+      }))
+    };
+
+    if (stream) {
+      body.stream = true;
+    }
+
+    const headers = this.buildHeaders(provider);
+    headers.set("Content-Type", "application/json");
+    headers.set("Accept", stream ? "text/event-stream, application/json" : "application/json");
+
+    const activity = { title: "Using tools", detail: "Executing tool calls via the provider API." };
+    let response: ProviderHttpResponse;
+
+    try {
+      response = await requestProvider(url, {
+        method: "POST",
+        headers,
+        body: JSON.stringify(body),
+        timeoutMs: getConfiguredTimeoutMs(CHAT_IDLE_TIMEOUT_ENV, DEFAULT_CHAT_IDLE_TIMEOUT_MS)
+      });
+    } finally {
+      // cleanup
+    }
+
+    if (!isSuccessfulStatus(response.status)) {
+      throw new ProviderHttpError(response.status, buildResponseError(response));
+    }
+
+    const content = isEventStreamResponse(response)
+      ? extractStreamedChoiceContent(response.body)
+      : extractChoiceContent(parseProviderJson(response.body));
+
+    return content;
+  }
+
+  private async requestChatContentWithToolsStreaming(
+    provider: ProviderProfile,
+    model: string,
+    messages: ChatMessage[],
+    tools: Array<Record<string, unknown>>,
+    onChunk: (text: string) => void
+  ): Promise<string> {
+    const url = new URL("chat/completions", ensureTrailingSlash(provider.endpoint));
+    const body: Record<string, unknown> = {
+      model,
+      temperature: 0.2,
+      messages: messages.map((m) => ({
+        role: m.role,
+        content: m.content,
+        tool_calls: m.tool_calls
+      })),
+      tools: tools.map((t) => ({
+        type: "function",
+        function: t as { name: string; description: string; parameters: Record<string, unknown> }
+      })),
+      stream: true
+    };
+
+    const headers = this.buildHeaders(provider);
+    headers.set("Content-Type", "application/json");
+    headers.set("Accept", "text/event-stream, application/json");
+
+    return new Promise((resolve, reject) => {
+      if (url.protocol !== "http:" && url.protocol !== "https:") {
+        reject(new Error(`Unsupported provider protocol: ${url.protocol}`));
+        return;
+      }
+
+      const headersRecord = headersToRecord(headers);
+
+      if (!hasHeader(headersRecord, "content-length")) {
+        headersRecord["content-length"] = Buffer.byteLength(JSON.stringify(body)).toString();
+      }
+
+      const request = (url.protocol === "https:" ? httpsRequest : httpRequest)(
+        url,
+        {
+          method: "POST",
+          headers: headersRecord,
+          agent: false
+        },
+        (response) => {
+          let body = "";
+          response.setEncoding("utf8");
+          response.on("data", (chunk: string) => {
+            body += chunk;
+
+            const payloads = extractSseDataPayloads(chunk);
+            for (const payload of payloads) {
+              if (payload === "[DONE]") continue;
+
+              const data = parseProviderJson(payload);
+              if (!data || typeof data !== "object") continue;
+
+              const choices = Reflect.get(data, "choices");
+              if (!Array.isArray(choices) || !choices.length) continue;
+
+              const choice = choices[0] as ChatCompletionChoice | undefined;
+              const delta = choice?.delta;
+              if (!delta) continue;
+
+              const deltaContent = extractContentValue(delta.content);
+              if (deltaContent) {
+                onChunk(deltaContent);
+              }
+            }
+          });
+          response.on("end", () => {
+            resolve(body);
+          });
+          response.on("error", reject);
+        }
+      );
+
+      request.setTimeout(
+        getConfiguredTimeoutMs(CHAT_IDLE_TIMEOUT_ENV, DEFAULT_CHAT_IDLE_TIMEOUT_MS),
+        () => {
+          request.destroy(
+            new Error(`Provider request timed out after ${formatDuration(getConfiguredTimeoutMs(CHAT_IDLE_TIMEOUT_ENV, DEFAULT_CHAT_IDLE_TIMEOUT_MS))} without network activity.`)
+          );
+        }
+      );
+      request.on("error", reject);
+      request.write(JSON.stringify(body));
+      request.end();
+    });
+  }
+}
+
+function parseToolCallResponse(content: string): { content: string; toolCalls: ToolCallRequest[] } {
+  const trimmed = content.trim();
+
+  const data = parseProviderJson(trimmed);
+  if (data && typeof data === "object") {
+    const choices = (data as Record<string, unknown>).choices;
+    if (Array.isArray(choices) && choices.length > 0) {
+      const choice = choices[0] as Record<string, unknown>;
+      const toolCallsArr = choice.tool_calls as Array<{ id: string; function: { name: string; arguments: string } }> | undefined;
+      if (toolCallsArr && toolCallsArr.length > 0) {
+        return {
+          content: "",
+          toolCalls: toolCallsArr.map((tc) => ({
+            id: tc.id,
+            name: tc.function.name,
+            arguments: tc.function.arguments
+          }))
+        };
+      }
+    }
+  }
+
+  const xmlMatches = Array.from(trimmed.matchAll(/<tool_call>\s*({[\s\S]*?})\s*<\/tool_call>/g));
+  if (xmlMatches.length > 0) {
+    const toolCalls: ToolCallRequest[] = [];
+    for (const match of xmlMatches) {
+      try {
+        const args = JSON.parse(match[1]);
+        toolCalls.push({
+          id: `call_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`,
+          name: args.name || args.function?.name || "unknown",
+          arguments: typeof args.arguments === "string" ? args.arguments : JSON.stringify(args.arguments || args)
+        });
+      } catch {
+        // skip malformed tool calls
+      }
+    }
+    if (toolCalls.length > 0) {
+      return { content: "", toolCalls };
+    }
+  }
+
+  return { content: trimmed, toolCalls: [] };
 }
 
 function ensureTrailingSlash(endpoint: string): string {

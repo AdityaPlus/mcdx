@@ -1,4 +1,4 @@
-import { startTransition, useDeferredValue, useEffect, useState, useRef, useMemo } from "react";
+import { startTransition, useDeferredValue, useEffect, useState, useRef, useMemo, useCallback } from "react";
 import type { ReactNode, UIEvent } from "react";
 import type {
   ApprovalRequest,
@@ -12,9 +12,20 @@ import type {
   Thread
 } from "@mcodex/shared";
 import { bridgeMode, desktopApi } from "./bridge";
+import { DiffRenderer, DiffCollapsible, FileTree } from "./components/DiffRenderer";
 import "./styles.css";
 
-type PanelKey = "workspace" | "providers" | "approvals" | "artifacts" | null;
+type DiffCacheKey = string;
+interface CachedDiff {
+  segments: Array<{ file: string; raw: string }>;
+  changedFiles: string[];
+}
+
+function getDiffCacheKey(runId: string, reason: string): DiffCacheKey {
+  return `${runId}:${reason.slice(0, 40)}`;
+}
+
+type PanelKey = "workspace" | "providers" | "approvals" | "artifacts" | "filetree" | null;
 
 const emptySnapshot: Snapshot = {
   projects: [],
@@ -898,20 +909,18 @@ export default function App() {
                     Scroll up to load older messages
                   </div>
                 ) : null} */}
-                {visibleTimelineEvents.map((event) => (
-                  <article key={event.id} className={`pre-line event-card event-card-${event.source} event-kind-${event.kind}`}>
-                    {/*<header>
-                      <div className="event-card-source">
-                        <span className="event-dot" />
-                        <strong>{humanizeSource(event.source)}</strong>
-                        <span>{humanizeEventKind(event.kind)}</span>
-                      </div>
-                      <time>{formatClock(event.timestamp)}</time>
-                    </header>*/}
-                    {/* <p>{event.message}</p> */}
-                    {event.message}
-                  </article>
-                ))}
+                {visibleTimelineEvents.map((event) => {
+                  const hasDiff = /^diff --git|^\+\+\+ (b\/)/m.test(event.message) || /^File:/m.test(event.message);
+                  return (
+                    <article key={event.id} className={`pre-line event-card event-card-${event.source} event-kind-${event.kind}`}>
+                      {hasDiff ? (
+                        <DiffMessageRenderer message={event.message} />
+                      ) : (
+                        <pre style={{ margin: 0, whiteSpace: "pre-wrap", wordBreak: "break-word", fontSize: 13, lineHeight: 1.6 }}>{event.message}</pre>
+                      )}
+                    </article>
+                  );
+                })}
                 {hasActiveRun ? (
                   <article className="event-card event-card-assistant loading">
                     <div className="typing-indicator">
@@ -1835,5 +1844,127 @@ function TrashIcon() {
         strokeLinejoin="round"
       />
     </IconBase>
+  );
+}
+
+function DiffMessageRenderer({ message }: { message: string }) {
+  const [activeTab, setActiveTab] = useState<"diff" | "files" | "summary">("diff");
+
+  const parsedFiles = useMemo(() => {
+    const files: Array<{ path: string; content: string }> = [];
+    const fileRegex = /File: ([^\n]+)\n([\s\S]*?)(?=\nFile: |$)/g;
+    let match;
+    while ((match = fileRegex.exec(message)) !== null) {
+      const path = match[1];
+      const content = match[2];
+      const lines = content.split("\n");
+      let inCodeBlock = false;
+      let codeContent = "";
+      for (const line of lines) {
+        if (line.startsWith("```")) {
+          inCodeBlock = !inCodeBlock;
+          continue;
+        }
+        if (!inCodeBlock) continue;
+        codeContent += line + "\n";
+      }
+      if (codeContent.trim()) {
+        files.push({ path, content: codeContent.trim() });
+      }
+    }
+    return files;
+  }, [message]);
+
+  const diffText = useMemo(() => {
+    return message.match(/^diff --git[\s\S]*$/m)?.[0] || null;
+  }, [message]);
+
+  const changedFiles = useMemo(() => {
+    const files: string[] = [];
+    const fileRegex = /File: ([^\n]+)/g;
+    let match;
+    while ((match = fileRegex.exec(message)) !== null) {
+      files.push(match[1]);
+    }
+    return files;
+  }, [message]);
+
+  return (
+    <div style={{ border: "1px solid #30363d", borderRadius: 8, overflow: "hidden" }}>
+      <div style={{ display: "flex", borderBottom: "1px solid #30363d" }}>
+        {(["diff", "files", "summary"] as const).map((tab) => (
+          <button
+            key={tab}
+            onClick={() => setActiveTab(tab)}
+            style={{
+              background: activeTab === tab ? "#161b22" : "transparent",
+              border: "none",
+              borderRight: "1px solid #30363d",
+              padding: "6px 16px",
+              color: activeTab === tab ? "#e9eee5" : "#8b949e",
+              cursor: "pointer",
+              fontFamily: "inherit",
+              fontSize: 12,
+              fontWeight: activeTab === tab ? 600 : 400
+            }}
+          >
+            {tab === "diff" ? "Diff" : tab === "files" ? "Files" : "Summary"}
+            {tab === "files" && parsedFiles.length > 0 && (
+              <span style={{ marginLeft: 6, color: "#484f58" }}>({parsedFiles.length})</span>
+            )}
+          </button>
+        ))}
+      </div>
+      <div style={{ padding: 12, maxHeight: 600, overflow: "auto" }}>
+        {activeTab === "diff" && (
+          diffText ? (
+            <DiffRenderer diff={diffText} maxLines={300} />
+          ) : parsedFiles.length > 0 ? (
+            <div>
+              <div style={{ color: "#484f58", fontSize: 12, marginBottom: 8 }}>
+                {parsedFiles.length} file{parsedFiles.length !== 1 ? "s" : ""} changed
+              </div>
+              {parsedFiles.map((file, i) => (
+                <div key={i} style={{ marginBottom: 16 }}>
+                  <div style={{ color: "#58a6ff", fontSize: 12, fontWeight: 600, marginBottom: 4 }}>
+                    {file.path}
+                  </div>
+                  <DiffRenderer diff={`--- a/empty\n+++ b/${file.path}\n` + file.content.split("\n").map((l) => `+${l}`).join("\n")} maxLines={200} />
+                </div>
+              ))}
+            </div>
+          ) : (
+            <pre style={{ margin: 0, whiteSpace: "pre-wrap", wordBreak: "break-word", fontSize: 13, lineHeight: 1.6 }}>{message}</pre>
+          )
+        )}
+        {activeTab === "files" && (
+          parsedFiles.length > 0 ? (
+            <FileTree files={parsedFiles.map((f) => f.path)} changedFiles={parsedFiles.map((f) => f.path)} />
+          ) : (
+            <div style={{ color: "#484f58" }}>No files in this message.</div>
+          )
+        )}
+        {activeTab === "summary" && (
+          <div style={{ fontSize: 13, lineHeight: 1.6 }}>
+            {changedFiles.length > 0 ? (
+              <>
+                <div style={{ marginBottom: 8 }}>
+                  <strong>Files changed:</strong> {changedFiles.length}
+                </div>
+                <ul style={{ paddingLeft: 20, margin: 0 }}>
+                  {changedFiles.map((f, i) => (
+                    <li key={i} style={{ marginBottom: 2 }}>
+                      <span style={{ color: "#58a6ff" }}>{f}</span>
+                    </li>
+                  ))}
+                </ul>
+              </>
+            ) : (
+              <pre style={{ margin: 0, whiteSpace: "pre-wrap", wordBreak: "break-word" }}>{message}</pre>
+            )}
+          </div>
+        )}
+      </div>
+    </div>
   );
 }
