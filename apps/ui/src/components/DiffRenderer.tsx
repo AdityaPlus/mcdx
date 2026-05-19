@@ -1,3 +1,5 @@
+import React from "react";
+
 interface DiffLine {
   type: "header" | "add" | "remove" | "context";
   content: string;

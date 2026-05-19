@@ -2,26 +2,60 @@ import type {
   CreateProjectInput,
   CreateRunInput,
   CreateThreadInput,
-  Project,
-  ProviderProfile,
   ProviderTestResult,
   ResolveApprovalInput,
   Run,
   RunEvent,
   SaveSettingsInput,
   SaveProviderInput,
-  Snapshot,
-  Thread
+  Snapshot
 } from "@mcodex/shared";
 
-interface DesktopApi {
+const IMAGE_EXTENSIONS = new Set(["png", "jpg", "jpeg", "gif", "svg", "ico", "webp", "woff2", "ttf", "mp3", "mp4", "wav", "bmp", "heic", "webm"]);
+
+function isImageFile(path: string): boolean {
+  const ext = path.split(".").pop()?.toLowerCase() || "";
+  return IMAGE_EXTENSIONS.has(ext);
+}
+
+function isBinaryFile(path: string): boolean {
+  const ext = path.split(".").pop()?.toLowerCase() || "";
+  return IMAGE_EXTENSIONS.has(ext) || ["pdf", "exe", "dll", "so", "dylib", "zip", "tar", "gz", "rar", "7z", "dmg", "pkg"].includes(ext);
+}
+
+export interface TerminalSession {
+  id: string;
+  command: string;
+  cwd: string;
+  pid: number | null;
+  isRunning: boolean;
+  stdout: string;
+  stderr: string;
+  startedAt: number;
+  exitedAt: number | null;
+  exitCode: number | null;
+}
+
+export interface BrowserResult {
+  success: boolean;
+  error?: string;
+  page?: { url: string; title: string; content: string };
+  data?: unknown;
+}
+
+export interface TerminalOutput {
+  stdout: string;
+  stderr: string;
+}
+
+export interface DesktopApi {
   getSnapshot(): Promise<Snapshot>;
-  createProject(input: CreateProjectInput): Promise<Project>;
+  createProject(input: CreateProjectInput): Promise<import("@mcodex/shared").Project>;
   deleteProject(projectId: string): Promise<void>;
-  createThread(input: CreateThreadInput): Promise<Thread>;
-  createRun(input: CreateRunInput): Promise<Run>;
-  retryRun(runId: string): Promise<Run>;
-  saveProvider(input: SaveProviderInput): Promise<ProviderProfile>;
+  createThread(input: CreateThreadInput): Promise<import("@mcodex/shared").Thread>;
+  createRun(input: CreateRunInput): Promise<import("@mcodex/shared").Run>;
+  retryRun(runId: string): Promise<import("@mcodex/shared").Run>;
+  saveProvider(input: SaveProviderInput): Promise<import("@mcodex/shared").ProviderProfile>;
   saveSettings(input: SaveSettingsInput): Promise<Snapshot["settings"]>;
   testProvider(providerId: string): Promise<ProviderTestResult>;
   resolveApproval(input: ResolveApprovalInput): Promise<void>;
@@ -29,7 +63,18 @@ interface DesktopApi {
   openPath(targetPath: string): Promise<string>;
   onSnapshot(listener: (snapshot: Snapshot) => void): () => void;
   onEvent(listener: (event: RunEvent) => void): () => void;
+  startTerminal(input: { command: string; cwd: string; shell?: string; timeoutMs?: number }): Promise<{ success: boolean; error?: string; session: TerminalSession }>;
+  writeTerminal(sessionId: string, input: string): Promise<boolean>;
+  stopTerminal(sessionId: string): Promise<boolean>;
+  getTerminalOutput(sessionId: string): Promise<TerminalOutput | null>;
+  listTerminals(): Promise<TerminalSession[]>;
+  navigateBrowser(url: string): Promise<BrowserResult>;
+  evaluateBrowser(expression: string): Promise<BrowserResult>;
+  browserScreenshot(): Promise<BrowserResult>;
+  getBrowserPage(): Promise<{ url: string; title: string; content: string } | null>;
+  clearBrowser(): Promise<void>;
 }
+
 
 declare global {
   interface Window {
@@ -126,7 +171,7 @@ function createMockApi(): DesktopApi {
       return snapshot;
     },
     async createProject(input) {
-      const project: Project = {
+      const project = {
         id: `project_${Date.now()}`,
         name: input.name,
         workspacePath: input.workspacePath,
@@ -159,7 +204,7 @@ function createMockApi(): DesktopApi {
       publishSnapshot();
     },
     async createThread(input) {
-      const thread: Thread = {
+      const thread = {
         id: `thread_${Date.now()}`,
         projectId: input.projectId,
         title: input.title,
@@ -179,8 +224,8 @@ function createMockApi(): DesktopApi {
           "project_demo",
         goal: input.goal,
         mode: input.mode || "code",
-        stage: "intake",
-        status: "running",
+        stage: "intake" as Run["stage"],
+        status: "running" as Run["status"],
         providerId: input.providerId,
         model: input.model || snapshot.settings.defaultModel,
         approvalIds: [],
@@ -214,8 +259,8 @@ function createMockApi(): DesktopApi {
         projectId: previousRun.projectId,
         goal: previousRun.goal,
         mode: previousRun.mode,
-        stage: "planning",
-        status: "running",
+        stage: "planning" as Run["stage"],
+        status: "running" as Run["status"],
         providerId: previousRun.providerId,
         model: previousRun.model || snapshot.settings.defaultModel,
         approvalIds: [],
@@ -234,12 +279,12 @@ function createMockApi(): DesktopApi {
         timestamp: now(),
         source: "planner",
         kind: "status",
-        message: "Mock retry created a run. Launch Electron with a live bridge to use the real core service."
+        message: "Mock retry created a run."
       });
       return run;
     },
     async saveProvider(input) {
-      const provider: ProviderProfile = {
+      const provider = {
         id: input.id || `provider_${Date.now()}`,
         label: input.label,
         kind: input.kind,
@@ -260,10 +305,7 @@ function createMockApi(): DesktopApi {
     async saveSettings(input) {
       snapshot = {
         ...snapshot,
-        settings: {
-          ...snapshot.settings,
-          ...input
-        }
+        settings: { ...snapshot.settings, ...input }
       };
       publishSnapshot();
       return snapshot.settings;
@@ -273,11 +315,7 @@ function createMockApi(): DesktopApi {
         providerId === "provider_lm_studio"
           ? ["qwen2.5-coder-7b-instruct", "deepseek-r1-distill-qwen-7b"]
           : ["gpt-5.1-codex"];
-      return {
-        ok: true,
-        message: "Mock UI mode: provider tests run only on the live Electron bridge.",
-        models
-      };
+      return { ok: true, message: "Mock provider test.", models };
     },
     async resolveApproval() {
       return;
@@ -287,6 +325,36 @@ function createMockApi(): DesktopApi {
     },
     async openPath() {
       return "";
+    },
+    async startTerminal(input) {
+      return { success: true, session: { id: `mock_term_${Date.now()}`, command: input.command, cwd: input.cwd, pid: null, isRunning: true, stdout: "", stderr: "", startedAt: Date.now(), exitedAt: null, exitCode: null } };
+    },
+    async writeTerminal() {
+      return true;
+    },
+    async stopTerminal() {
+      return true;
+    },
+    async getTerminalOutput() {
+      return null;
+    },
+    async listTerminals() {
+      return [];
+    },
+    async navigateBrowser(url) {
+      return { success: true, data: { url, title: "Mock Page", content: "Mock browser content" } };
+    },
+    async evaluateBrowser() {
+      return { success: true, data: null };
+    },
+    async browserScreenshot() {
+      return { success: true, data: null };
+    },
+    async getBrowserPage() {
+      return null;
+    },
+    async clearBrowser() {
+      return;
     },
     onSnapshot(listener) {
       snapshotListeners.add(listener);
@@ -329,41 +397,67 @@ function createUnavailableApi(): DesktopApi {
       return emptySnapshot;
     },
     async createProject() {
-      throw new Error("Desktop bridge unavailable. The preload script did not attach.");
+      throw new Error("Desktop bridge unavailable.");
     },
     async deleteProject() {
-      throw new Error("Desktop bridge unavailable. The preload script did not attach.");
+      throw new Error("Desktop bridge unavailable.");
     },
     async createThread() {
-      throw new Error("Desktop bridge unavailable. The preload script did not attach.");
+      throw new Error("Desktop bridge unavailable.");
     },
     async createRun() {
-      throw new Error("Desktop bridge unavailable. The preload script did not attach.");
+      throw new Error("Desktop bridge unavailable.");
     },
     async retryRun() {
-      throw new Error("Desktop bridge unavailable. The preload script did not attach.");
+      throw new Error("Desktop bridge unavailable.");
     },
     async saveProvider() {
-      throw new Error("Desktop bridge unavailable. The preload script did not attach.");
+      throw new Error("Desktop bridge unavailable.");
     },
     async saveSettings() {
-      throw new Error("Desktop bridge unavailable. The preload script did not attach.");
+      throw new Error("Desktop bridge unavailable.");
     },
     async testProvider() {
-      return {
-        ok: false,
-        message: "Desktop bridge unavailable. The preload script did not attach.",
-        models: []
-      };
+      return { ok: false, message: "Desktop bridge unavailable.", models: [] };
     },
     async resolveApproval() {
-      throw new Error("Desktop bridge unavailable. The preload script did not attach.");
+      throw new Error("Desktop bridge unavailable.");
     },
     async pickWorkspace() {
-      throw new Error("Desktop bridge unavailable. The preload script did not attach.");
+      throw new Error("Desktop bridge unavailable.");
     },
     async openPath() {
-      throw new Error("Desktop bridge unavailable. The preload script did not attach.");
+      throw new Error("Desktop bridge unavailable.");
+    },
+    async startTerminal() {
+      throw new Error("Desktop bridge unavailable.");
+    },
+    async writeTerminal() {
+      throw new Error("Desktop bridge unavailable.");
+    },
+    async stopTerminal() {
+      throw new Error("Desktop bridge unavailable.");
+    },
+    async getTerminalOutput() {
+      throw new Error("Desktop bridge unavailable.");
+    },
+    async listTerminals() {
+      throw new Error("Desktop bridge unavailable.");
+    },
+    async navigateBrowser() {
+      throw new Error("Desktop bridge unavailable.");
+    },
+    async evaluateBrowser() {
+      throw new Error("Desktop bridge unavailable.");
+    },
+    async browserScreenshot() {
+      throw new Error("Desktop bridge unavailable.");
+    },
+    async getBrowserPage() {
+      throw new Error("Desktop bridge unavailable.");
+    },
+    async clearBrowser() {
+      throw new Error("Desktop bridge unavailable.");
     },
     onSnapshot() {
       return () => undefined;

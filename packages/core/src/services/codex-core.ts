@@ -52,6 +52,14 @@ import { createId } from "../utils/id.js";
 import { nowIso } from "../utils/time.js";
 import { WorkspaceService } from "./workspace-service.js";
 import { CommandRunner, type CommandResult } from "./command-runner.js";
+import { WorktreeManager } from "./worktree-manager.js";
+import { ToolRegistry } from "./tool-calls/registry.js";
+import { ContextWindowManager } from "./context/manager.js";
+import { AgentRouter } from "./routing/agent-router.js";
+import { KnowledgeStore } from "./memory/knowledge-store.js";
+import { TerminalSessionManager } from "./terminal/session-manager.js";
+import { BrowserService } from "./browser/service.js";
+import { SmartModelRouter } from "./smart-routing/model-router.js";
 
 interface UserIntentPayload {
   status: string;
@@ -229,14 +237,23 @@ type QueuedAction =
   };
 
 export class CodexCore extends EventEmitter {
-  private state = createDefaultState("");
+ private state = createDefaultState("");
   private readonly store: FileStateStore;
   private readonly providers = new ProviderRegistry();
   private readonly workspace = new WorkspaceService();
   private readonly commands = new CommandRunner();
+  private worktree: WorktreeManager | null = null;
+  private contextManagers = new Map<string, ContextWindowManager>();
+  private readonly agentRouter = new AgentRouter(this.providers);
+  private knowledgeStore = new KnowledgeStore("");
+  private terminalManager = new TerminalSessionManager();
+  private browserService = new BrowserService();
+  private smartRouter: SmartModelRouter | null = null;
+  private _dataDir = "";
 
-  constructor(private readonly dataDir: string) {
+  constructor(dataDir: string) {
     super();
+    this._dataDir = dataDir;
     this.store = new FileStateStore(dataDir);
   }
 
@@ -255,6 +272,10 @@ export class CodexCore extends EventEmitter {
       this.state.settings.pythonPath = detectPythonPath();
       dirty = true;
     }
+
+    this.worktree = new WorktreeManager(this._dataDir);
+    this.knowledgeStore = new KnowledgeStore(this._dataDir);
+    await this.knowledgeStore.load();
 
     if (dirty) {
       await this.persist();
@@ -542,8 +563,112 @@ export class CodexCore extends EventEmitter {
     }
   }
 
+  private createToolRegistryForRun(run: Run): ToolRegistry {
+    if (!this.worktree) {
+      this.worktree = new WorktreeManager(this._dataDir);
+    }
+    return new ToolRegistry({
+      workspacePath: this.getWorkspacePathForRun(run),
+      workspace: this.workspace,
+      worktree: this.worktree,
+      commandRunner: this.commands,
+      dataDir: this._dataDir
+    });
+  }
+
+  private getContextManager(runId: string): ContextWindowManager {
+    let manager = this.contextManagers.get(runId);
+    if (!manager) {
+      manager = new ContextWindowManager(this.workspace);
+      this.contextManagers.set(runId, manager);
+    }
+    return manager;
+  }
+
+  private async executeToolCalls(runId: string, toolCalls: Array<{ id: string; name: string; arguments: string }>): Promise<Array<{ tool_call_id: string; tool: string; content: string; isError: boolean }>> {
+    const run = this.requireRun(runId);
+    const workspacePath = this.getWorkspacePathForRun(run);
+    const tools = this.createToolRegistryForRun(run);
+    const results: Array<{ tool_call_id: string; tool: string; content: string; isError: boolean }> = [];
+
+    for (const call of toolCalls) {
+      try {
+        const args = typeof call.arguments === "string" ? JSON.parse(call.arguments) : call.arguments;
+        const execution = await tools.execute(call.name, args);
+        results.push({
+          tool_call_id: call.id,
+          tool: call.name,
+          content: execution.content,
+          isError: execution.isError || false
+        });
+
+        this.pushDetailedEvent(runId, "worker", "status", `Tool: ${call.name}`, [
+          execution.content.slice(0, 500)
+        ]);
+
+        if (execution.isError) {
+          this.attachArtifact(runId, "note", `Tool Error: ${call.name}`, execution.content);
+        }
+      } catch (error) {
+        results.push({
+          tool_call_id: call.id,
+          tool: call.name,
+          content: error instanceof Error ? error.message : "Unknown tool error",
+          isError: true
+        });
+      }
+    }
+
+    return results;
+  }
+
+  private async buildToolCallMessages(messages: Array<{ role: string; content?: string; tool_calls?: unknown[] }>, toolResults: Array<{ tool_call_id: string; content: string }>): Promise<Array<{ role: string; content?: string }>> {
+    const resultMessages: Array<{ role: string; content?: string }> = [];
+
+    for (const msg of messages) {
+      if (msg.role === "assistant" && Array.isArray(msg.tool_calls) && msg.tool_calls.length > 0) {
+        resultMessages.push({ role: "assistant", content: "" });
+        for (const tr of toolResults) {
+          resultMessages.push({ role: "tool" as const, content: tr.content });
+        }
+      } else {
+        resultMessages.push({ role: msg.role, content: msg.content });
+      }
+    }
+
+    return resultMessages;
+  }
+
+  private async storeRunKnowledge(run: Run, summary: RunSummaryRecord): Promise<void> {
+    await this.knowledgeStore.storeRunSummary({
+      runId: run.id,
+      projectId: run.projectId,
+      overview: summary.overview,
+      whatBuilt: summary.whatBuilt,
+      howItWorks: summary.howItWorks,
+      runInstructions: summary.runInstructions,
+      testInstructions: summary.testInstructions,
+      remainingWork: summary.remainingWork
+    });
+  }
+
+  private async queryRelatedKnowledge(run: Run, goal: string): Promise<{ knowledge: string[]; patterns: string[] }> {
+    const queryResult = await this.knowledgeStore.queryKnowledge({
+      goal,
+      workspacePath: this.getWorkspacePathForRun(run),
+      topK: 5
+    });
+
+    const patterns = await this.knowledgeStore.getRelatedPatterns(goal, run.projectId);
+
+    return {
+      knowledge: queryResult.entries.map((e) => `${e.goal}: ${e.summary}`),
+      patterns
+    };
+  }
+
   private normalizeState(): boolean {
-    const baseState = createDefaultState(this.dataDir);
+    const baseState = createDefaultState(this._dataDir);
     let dirty = false;
 
     if (!Array.isArray(this.state.projects)) {
@@ -678,8 +803,8 @@ export class CodexCore extends EventEmitter {
       dirty = true;
     }
 
-    if (this.state.settings.dataDir !== this.dataDir) {
-      this.state.settings.dataDir = this.dataDir;
+    if (this.state.settings.dataDir !== this._dataDir) {
+      this.state.settings.dataDir = this._dataDir;
       dirty = true;
     }
 
@@ -2587,8 +2712,27 @@ export class CodexCore extends EventEmitter {
     const nextInsights: FileInsight[] = [];
 
     for (const file of files) {
+      if (isBinaryFile(file)) continue;
+
       const metadata = await this.workspace.getWorkspaceFileMetadata(workspacePath, file);
       if (!metadata) {
+        continue;
+      }
+
+      if (isBinaryFile(metadata.path)) {
+        const binaryInsight = createFileInsight({
+          existingId: undefined,
+          projectId,
+          path: metadata.path,
+          size: metadata.size,
+          mtimeMs: metadata.mtimeMs,
+          contentHash: metadata.contentHash,
+          content: "",
+          updatedAt: timestamp
+        });
+        binaryInsight.role = "asset";
+        nextInsights.push(binaryInsight);
+        reusedFiles.push(metadata.path);
         continue;
       }
 
@@ -3709,6 +3853,61 @@ export class CodexCore extends EventEmitter {
     return resolvedId ? this.state.providers.find((entry) => entry.id === resolvedId) : undefined;
   }
 
+  // Terminal session management
+  startTerminalSession(command: string, cwd: string, shell?: "default" | "powershell" | "bash", timeoutMs?: number) {
+    if (!this.terminalManager) return { success: false, error: "Terminal not available" };
+    const session = this.terminalManager.start({ command, cwd, shell, timeoutMs: timeoutMs || 300000 });
+    return { success: true, session };
+  }
+
+  writeTerminalInput(sessionId: string, input: string) {
+    if (!this.terminalManager) return false;
+    return this.terminalManager.write(sessionId, input);
+  }
+
+  stopTerminalSession(sessionId: string) {
+    if (!this.terminalManager) return false;
+    return this.terminalManager.stop(sessionId);
+  }
+
+  getTerminalOutput(sessionId: string) {
+    if (!this.terminalManager) return null;
+    return this.terminalManager.getOutput(sessionId);
+  }
+
+  listTerminals() {
+    if (!this.terminalManager) return [];
+    return this.terminalManager.listSessions();
+  }
+
+  // Browser service
+  navigateBrowser(url: string) {
+    if (!this.browserService) return { success: false, error: "Browser not available" };
+    return this.browserService.navigate(url);
+  }
+
+  evaluateBrowser(expression: string) {
+    if (!this.browserService) return { success: false, error: "Browser not available" };
+    return this.browserService.evaluate(expression);
+  }
+
+  browserScreenshot() {
+    if (!this.browserService) return { success: false, error: "Browser not available" };
+    return this.browserService.screenshot();
+  }
+
+  getBrowserPage() {
+    if (!this.browserService) return null;
+    const page = this.browserService.getPage();
+    if (!page) return null;
+    return { url: page.url, title: page.title, content: page.content };
+  }
+
+  clearBrowser() {
+    if (!this.browserService) return;
+    this.browserService.clear();
+  }
+
   private async persist(): Promise<void> {
     await this.store.save(this.state);
     this.emit("snapshot", this.getSnapshot());
@@ -3817,12 +4016,20 @@ function resolveRelatedFiles(sourcePath: string, imports: string[], allPaths: Se
   return Array.from(related);
 }
 
+const IMAGE_EXTENSIONS = new Set(["png", "jpg", "jpeg", "gif", "svg", "ico", "webp", "woff2", "ttf", "mp3", "mp4", "wav", "bmp", "heic", "webm", "pdf", "exe", "dll", "so", "dylib", "zip", "tar", "gz", "rar", "7z", "dmg", "pkg"]);
+
+function isBinaryFile(path: string): boolean {
+  const ext = path.split(".").pop()?.toLowerCase() || "";
+  return IMAGE_EXTENSIONS.has(ext);
+}
+
 async function readFirstWorkspaceFile(
   workspace: WorkspaceService,
   workspacePath: string,
   candidates: string[]
 ): Promise<string | null> {
   for (const candidate of candidates) {
+    if (isBinaryFile(candidate)) continue;
     const content = await workspace.readWorkspaceFileIfExists(workspacePath, candidate);
     if (content) {
       return content;

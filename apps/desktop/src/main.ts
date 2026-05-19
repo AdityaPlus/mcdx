@@ -268,6 +268,47 @@ function registerIpcHandlers(): void {
   ipcMain.handle("mcodex:resolveApproval", (_event, input: ResolveApprovalInput) => core?.resolveApproval(input));
   ipcMain.handle("mcodex:pickWorkspace", () => pickWorkspace());
   ipcMain.handle("mcodex:openPath", async (_event, targetPath: string) => shell.openPath(targetPath));
+  ipcMain.handle("mcodex:startTerminal", (_event, input: { command: string; cwd: string; shell?: string; timeoutMs?: number }) => {
+    if (!core) return { success: false, error: "Core not initialized" };
+    const session = core.startTerminalSession(input.command, input.cwd, input.shell as "default" | "powershell" | "bash" | undefined, input.timeoutMs);
+    return session;
+  });
+  ipcMain.handle("mcodex:writeTerminal", (_event, sessionId: string, input: string) => {
+    if (!core) return false;
+    return core.writeTerminalInput(sessionId, input);
+  });
+  ipcMain.handle("mcodex:stopTerminal", (_event, sessionId: string) => {
+    if (!core) return false;
+    return core.stopTerminalSession(sessionId);
+  });
+  ipcMain.handle("mcodex:getTerminalOutput", (_event, sessionId: string) => {
+    if (!core) return null;
+    return core.getTerminalOutput(sessionId);
+  });
+  ipcMain.handle("mcodex:listTerminals", () => {
+    if (!core) return [];
+    return core.listTerminals();
+  });
+  ipcMain.handle("mcodex:navigateBrowser", (_event, url: string) => {
+    if (!core) return { success: false, error: "Core not initialized" };
+    return core.navigateBrowser(url);
+  });
+  ipcMain.handle("mcodex:evaluateBrowser", (_event, expression: string) => {
+    if (!core) return { success: false, error: "Core not initialized" };
+    return core.evaluateBrowser(expression);
+  });
+  ipcMain.handle("mcodex:browserScreenshot", () => {
+    if (!core) return { success: false, error: "Core not initialized" };
+    return core.browserScreenshot();
+  });
+  ipcMain.handle("mcodex:browserGetPage", () => {
+    if (!core) return null;
+    return core.getBrowserPage();
+  });
+  ipcMain.handle("mcodex:clearBrowser", () => {
+    if (!core) return;
+    core.clearBrowser();
+  });
 
   handlersRegistered = true;
 }

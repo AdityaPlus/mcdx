@@ -1,1 +1,1 @@
-{"root":["./src/bridge.ts","./src/app.tsx","./src/main.tsx"],"version":"5.9.3"}
+{"root":["./src/bridge.ts","./src/app.tsx","./src/main.tsx","./src/components/diffrenderer.tsx"],"version":"5.9.3"}
