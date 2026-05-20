@@ -8,6 +8,7 @@ const activeWatches = new Map<string, {
   startTime: number;
   timeoutMs: number;
   timer: unknown;
+  exitCode: number | null;
 }>();
 
 let watchIdCounter = 0;
@@ -30,13 +31,22 @@ const handler: ToolHandler = async (args, context) => {
     env: { ...process.env }
   });
 
-  const watch = {
+  const watch: {
+    child: ReturnType<typeof spawn>;
+    stdout: string;
+    stderr: string;
+    startTime: number;
+    timeoutMs: number;
+    timer: unknown;
+    exitCode: number | null;
+  } = {
     child,
     stdout: "",
     stderr: "",
     startTime: Date.now(),
     timeoutMs: timeout,
-    timer: undefined as unknown
+    timer: undefined as unknown,
+    exitCode: null
   };
 
   watch.timer = setTimeout(() => {
@@ -53,6 +63,7 @@ const handler: ToolHandler = async (args, context) => {
   });
 
   child.on("close", (code) => {
+    watch.exitCode = code as number | null;
     if (watch.timer) clearTimeout(watch.timer as number);
     activeWatches.delete(id);
   });
@@ -99,8 +110,8 @@ export async function getWatch(id: string): Promise<{ output: string; finished: 
 
   return {
     output: watch.stdout + watch.stderr,
-    finished: !watch.child.kill,
-    exitCode: watch.child.exitCode
+    finished: watch.exitCode !== null && watch.exitCode !== undefined,
+    exitCode: watch.exitCode ?? null
   };
 }
 

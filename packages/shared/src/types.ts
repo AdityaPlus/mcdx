@@ -122,7 +122,7 @@ export interface ApprovalRequest {
   runId: string;
   title: string;
   description: string;
-  tool: "shell" | "write" | "git" | "network" | "worktree" | "open-in-editor";
+  tool: "shell" | "write" | "patch" | "git" | "network" | "worktree" | "open-in-editor";
   risk: "low" | "medium" | "high";
   scope: string;
   payload?: string;

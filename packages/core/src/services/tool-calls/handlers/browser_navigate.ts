@@ -1,4 +1,11 @@
-import type { ToolHandler } from "../definitions.js";
+import type { ToolHandler, ToolExecutionContext } from "../definitions.js";
+import { BrowserService } from "../../browser/service.js";
+
+let _browserService: BrowserService | null = null;
+
+export function setBrowserService(service: BrowserService): void {
+  _browserService = service;
+}
 
 const handler: ToolHandler = async (args, context) => {
   const { url } = (args as { url: string }) || {};
@@ -7,6 +14,27 @@ const handler: ToolHandler = async (args, context) => {
     return { tool: "browser_navigate", content: "Error: 'url' argument is required and must be a string.", isError: true };
   }
 
+  if (_browserService) {
+    const result = await _browserService.navigate(url);
+    if (!result.success) {
+      return { tool: "browser_navigate", content: result.error || "Navigation failed.", isError: true };
+    }
+    const page = result.page;
+    return {
+      tool: "browser_navigate",
+      content: [
+        `URL: ${page?.url || url}`,
+        `Status: loaded`,
+        `Title: ${page?.title || "(no title)"}`,
+        `Content-Type: text/html`,
+        `Loaded at: ${page?.loadedAt ? new Date(page.loadedAt).toISOString() : "unknown"}`,
+        "",
+        page?.content?.slice(0, 8000) || "(no content)"
+      ].join("\n")
+    };
+  }
+
+  // Fallback: direct fetch (headless mode)
   try {
     const response = await fetch(url, {
       signal: AbortSignal.timeout(30000)

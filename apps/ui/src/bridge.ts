@@ -91,7 +91,7 @@ function createMockApi(): DesktopApi {
       {
         id: "project_demo",
         name: "Demo Workspace",
-        workspacePath: "D:\\demo\\workspace",
+        workspacePath: "C:\\workspace",
         defaultBranch: "main",
         preferredEditor: "vscode",
         createdAt: now(),
@@ -136,7 +136,7 @@ function createMockApi(): DesktopApi {
     agentProfiles: [],
     settings: {
       dataDir: "app-data",
-      pythonPath: "C:\\Users\\Aditya\\AppData\\Local\\Programs\\Python\\Python311\\python.exe",
+      pythonPath: "python",
       defaultProviderId: "provider_openai",
       defaultModel: "gpt-5.1-codex",
       cachedWebAccess: "manual"

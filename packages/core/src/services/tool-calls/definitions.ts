@@ -124,6 +124,49 @@ const FILESYSTEM_TOOLS: ToolDefinition[] = [
       },
       required: ["path"]
     }
+  },
+  {
+    name: "patch_file",
+    description:
+      "Apply targeted edits to a file by finding and replacing text patterns. Supports both literal text matching and regex patterns. Use for making precise changes to existing files without rewriting the entire file. Always use read_file first to understand the current file content and find the exact text to replace.",
+    parameters: {
+      type: "object",
+      properties: {
+        path: {
+          type: "string",
+          description: "Workspace-relative file path to patch"
+        },
+        search: {
+          type: "string",
+          description: "Text or regex pattern to search for (depending on the 'regex' flag)"
+        },
+        replace: {
+          type: "string",
+          description: "Replacement text to substitute for matches"
+        },
+        regex: {
+          type: "boolean",
+          description: "Treat 'search' as a regex pattern (default: false)"
+        },
+        replace_all: {
+          type: "boolean",
+          description: "Replace all matches instead of just the first (default: false)"
+        },
+        ignore_case: {
+          type: "boolean",
+          description: "Case-insensitive matching (default: false)"
+        },
+        expected_replacements: {
+          type: "number",
+          description: "If set, fail if the actual number of replacements differs from this value"
+        },
+        require_match: {
+          type: "boolean",
+          description: "If true (default), return an error when no matches are found. If false, return success with a message indicating no changes."
+        }
+      },
+      required: ["path", "search", "replace"]
+    }
   }
 ];
 

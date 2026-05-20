@@ -31,6 +31,10 @@ export interface AgentResult {
   needsToolResults: boolean;
 }
 
+export interface AgentResultWithStream extends AgentResult {
+  onChunk?: (chunk: string) => void;
+}
+
 export interface AgentContext {
   goal: string;
   projectContext: string;
@@ -125,6 +129,42 @@ export class AgentRouter {
     return { ...result, agentType };
   }
 
+  /**
+   * Streaming variant of route that yields chunks in real-time.
+   */
+  async routeStreaming(params: {
+    agentType: AgentType;
+    provider: ProviderProfile;
+    model: string;
+    context: AgentContext;
+    contextManager: ContextWindowManager;
+    tools: ToolRegistry;
+    maxTurns?: number;
+    onChunk: (chunk: string) => void;
+  }): Promise<AgentResultWithStream> {
+    const { agentType, provider, model, context, contextManager, tools, maxTurns = 20, onChunk } = params;
+
+    const systemPrompt = this._buildAgentPrompt({ agentType, provider, model, context });
+    const messages = contextManager.getMessages();
+    const toolsDef = tools.getDefinitions() as unknown as Record<string, unknown>[];
+
+    const result = await this.providerRegistry.generateWithToolsStreaming(
+      provider,
+      model,
+      systemPrompt,
+      messages,
+      toolsDef,
+      maxTurns,
+      onChunk
+    );
+
+    if (result.needsToolResults) {
+      this.storeMemory("mem_" + Date.now(), `Agent ${agentType} requested ${result.toolCalls.length} tool call(s)`);
+    }
+
+    return { ...result, agentType, onChunk };
+  }
+
   async executeToolCalls(params: {
     toolCalls: ToolCallRequest[];
     tools: ToolRegistry;
@@ -212,6 +252,72 @@ export class AgentRouter {
       }
 
  contextManager.addMessages(toolMessages as Array<{ role: "system" | "user" | "assistant"; content?: string }>);
+      messages = contextManager.getMessages();
+    }
+
+    throw new Error(`Agent ${agentType} exceeded maximum tool turns (${maxTurns})`);
+  }
+
+  /**
+   * Streaming variant of runMultiTurn that yields chunks in real-time.
+   */
+  async runMultiTurnStreaming(params: {
+    agentType: AgentType;
+    provider: ProviderProfile;
+    model: string;
+    context: AgentContext;
+    contextManager: ContextWindowManager;
+    tools: ToolRegistry;
+    maxTurns?: number;
+    onChunk: (chunk: string) => void;
+  }): Promise<AgentResultWithStream> {
+    const { agentType, provider, model, context, contextManager, tools, maxTurns = 20, onChunk } = params;
+
+    const systemPrompt = this._buildAgentPrompt({ agentType, provider, model, context });
+    let messages = contextManager.getMessages();
+
+    for (let turn = 0; turn < maxTurns; turn++) {
+      const toolsDef = tools.getDefinitions() as unknown as Record<string, unknown>[];
+
+      const result = await this.providerRegistry.generateWithToolsStreaming(
+        provider,
+        model,
+        systemPrompt,
+        messages,
+        toolsDef,
+        1,
+        onChunk
+      );
+
+      if (!result.needsToolResults) {
+        return { ...result, agentType, onChunk };
+      }
+
+      const toolResults = await this.executeToolCalls({
+        toolCalls: result.toolCalls,
+        tools,
+        context: { workspacePath: context.workspacePath || "" }
+      });
+
+      const toolMessages: Array<{ role: string; content?: string; tool_calls?: unknown; tool_call_id?: string }> = [];
+
+      for (const tc of result.toolCalls) {
+        toolMessages.push({
+          role: "assistant",
+          content: "",
+          tool_calls: [{ id: tc.id, type: "function", function: { name: tc.name, arguments: tc.arguments } }]
+        });
+      }
+
+      for (const tr of toolResults) {
+        toolMessages.push({
+          role: "tool",
+          content: tr.content,
+          tool_call_id: tr.tool_call_id
+        });
+      }
+
+      contextManager.addMessages(toolMessages as Array<{ role: "system" | "user" | "assistant"; content?: string }>);
       messages = contextManager.getMessages();
     }
 

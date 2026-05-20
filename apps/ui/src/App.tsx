@@ -851,7 +851,7 @@ export default function App() {
         </header>
 
         <div className="notice-stack">
-          {/* {bridgeMode !== "live" ? (
+          {bridgeMode !== "live" ? (
             <NoticeCard
               tone={bridgeMode === "missing" ? "error" : "info"}
               title={bridgeMode === "missing" ? "Desktop bridge missing" : "Mock mode active"}
@@ -861,11 +861,11 @@ export default function App() {
                   : "This is a browser fallback for renderer work only. Real workspace actions require the Electron bridge."
               }
             />
-          ) : null} */}
+          ) : null}
 
-          {/* {statusMessage ? <NoticeCard tone="warning" title="Status" body={statusMessage} /> : null} */}
+          {statusMessage ? <NoticeCard tone="warning" title="Status" body={statusMessage} /> : null}
 
-          {/* {approvals.length > 0 ? (
+          {approvals.length > 0 ? (
             <button className="notice-card notice-card-action" onClick={() => setActivePanel("approvals")}>
               <div className="notice-card-main">
                 <strong>Approval required</strong>
@@ -876,7 +876,11 @@ export default function App() {
               </div>
               <ShieldIcon />
             </button>
-          ) : null} */}
+          ) : null}
+
+          {latestRun && latestRun.status === "done" ? (
+            <RunSummaryCard run={latestRun} />
+          ) : null}
         </div>
 
         <div
@@ -1213,7 +1217,7 @@ export default function App() {
                       onChange={(event) =>
                         setSettingsForm((current) => ({ ...current, pythonPath: event.target.value }))
                       }
-                      placeholder="C:\\Users\\Aditya\\AppData\\Local\\Programs\\Python\\Python311\\python.exe"
+                      placeholder="python"
                     />
                   </label>
                   <label className="drawer-field">

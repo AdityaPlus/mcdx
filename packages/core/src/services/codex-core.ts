@@ -42,7 +42,13 @@ import {
   RUN_SUMMARY_PROMPT,
   SELF_HEAL_PROMPT,
   TEST_REPORT_PROMPT,
-  WORKSPACE_REVIEW_PROMPT
+  WORKSPACE_REVIEW_PROMPT,
+  DEVOPS_DOCKER_PROMPT,
+  DEVOPS_CICD_PROMPT,
+  DEVOPS_INFRA_PROMPT,
+  DEVOPS_DEPLOY_PROMPT,
+  DEVOPS_NETWORK_PROMPT,
+  DEVOPS_AGENT_PROMPT
 } from "../prompts.js";
 import { createDefaultState } from "../store/default-state.js";
 import { FileStateStore } from "../store/file-state-store.js";
@@ -59,7 +65,7 @@ import { AgentRouter } from "./routing/agent-router.js";
 import { KnowledgeStore } from "./memory/knowledge-store.js";
 import { TerminalSessionManager } from "./terminal/session-manager.js";
 import { BrowserService } from "./browser/service.js";
-import { SmartModelRouter } from "./smart-routing/model-router.js";
+import { SmartModelRouter, type ModelProfile, type AgentModelConfig } from "./smart-routing/model-router.js";
 
 interface UserIntentPayload {
   status: string;
@@ -277,9 +283,71 @@ export class CodexCore extends EventEmitter {
     this.knowledgeStore = new KnowledgeStore(this._dataDir);
     await this.knowledgeStore.load();
 
+    this._initSmartRouter();
+
     if (dirty) {
       await this.persist();
     }
+  }
+
+  private _initSmartRouter(): void {
+    const providers = this.state.providers.filter((p) => p.enabled);
+    if (providers.length === 0) return;
+
+    const defaultProvider = providers[0];
+    const modelProfiles: ModelProfile[] = providers.map((p) => ({
+      id: p.id,
+      name: p.label,
+      endpoint: p.endpoint,
+      apiKeyRef: p.apiKeyRef,
+      capabilities: {
+        streaming: p.capabilities.streaming,
+        toolCalls: p.capabilities.toolCalls,
+        jsonMode: p.capabilities.jsonMode,
+        vision: p.capabilities.vision,
+        costPer1M: { prompt: 0, completion: 0 },
+        maxTokens: 128000
+      },
+      category: this._inferCategory(p)
+    }));
+
+    const agentConfigs: AgentModelConfig[] = [
+      { role: "coder_agent", modelId: defaultProvider.id, reasoning: "high" },
+      { role: "debugger_agent", modelId: defaultProvider.id, reasoning: "high" },
+      { role: "architect_agent", modelId: defaultProvider.id, reasoning: "high" },
+      { role: "explainer_agent", modelId: defaultProvider.id, reasoning: "low" },
+      { role: "review_agent", modelId: defaultProvider.id, reasoning: "medium" },
+      { role: "test_agent", modelId: defaultProvider.id, reasoning: "medium" },
+      { role: "devops_agent", modelId: defaultProvider.id, reasoning: "medium" },
+      { role: "project_agent", modelId: defaultProvider.id, reasoning: "low" }
+    ];
+
+    this.smartRouter = new SmartModelRouter({
+      defaultProvider: modelProfiles[0],
+      agentConfigs
+    });
+  }
+
+  private _inferCategory(provider: ProviderProfile): "cheap" | "balanced" | "premium" {
+    const kind = provider.kind;
+    if (kind === "ollama" || kind === "lm-studio") return "cheap";
+    if (kind === "openai-cloud") return "premium";
+    if (kind === "anthropic") return "premium";
+    if (kind === "gemini") return "balanced";
+    return "balanced";
+  }
+
+  private resolveModelForAgent(agentType: string): { model: string; provider: ProviderProfile } | null {
+    if (!this.smartRouter) return null;
+
+    const model = this.smartRouter.getModelForAgent(agentType);
+    const provider = this.state.providers.find((p) => p.id === model.id && p.enabled);
+    if (!provider) return null;
+
+    return {
+      model: provider.defaultModel,
+      provider
+    };
   }
 
   getSnapshot(): Snapshot {
@@ -567,13 +635,17 @@ export class CodexCore extends EventEmitter {
     if (!this.worktree) {
       this.worktree = new WorktreeManager(this._dataDir);
     }
-    return new ToolRegistry({
+    const registry = new ToolRegistry({
       workspacePath: this.getWorkspacePathForRun(run),
       workspace: this.workspace,
       worktree: this.worktree,
       commandRunner: this.commands,
       dataDir: this._dataDir
     });
+    if (this.browserService) {
+      registry.wireBrowserService(this.browserService);
+    }
+    return registry;
   }
 
   private getContextManager(runId: string): ContextWindowManager {
@@ -653,10 +725,18 @@ export class CodexCore extends EventEmitter {
   }
 
   private async queryRelatedKnowledge(run: Run, goal: string): Promise<{ knowledge: string[]; patterns: string[] }> {
+    const workspacePath = this.getWorkspacePathForRun(run);
+    let workspaceFiles: string[] = [];
+    try {
+      workspaceFiles = await this.workspace.listWorkspaceFiles(workspacePath, 600);
+    } catch {
+      workspaceFiles = [];
+    }
     const queryResult = await this.knowledgeStore.queryKnowledge({
       goal,
-      workspacePath: this.getWorkspacePathForRun(run),
-      topK: 5
+      workspacePath,
+      topK: 5,
+      workspaceFiles
     });
 
     const patterns = await this.knowledgeStore.getRelatedPatterns(goal, run.projectId);
@@ -1169,15 +1249,92 @@ export class CodexCore extends EventEmitter {
 
   private async devopsRun(runId: string): Promise<void> {
     const run = this.requireRun(runId);
+    const project = this.requireProject(run.projectId);
+    const provider = run.providerId ? this.requireProvider(run.providerId) : undefined;
+    const model = run.model;
+
+    if (!provider || !model) {
+      throw new Error("Select a provider and model before starting a DevOps run.");
+    }
+
     run.mode = "code";
     run.status = "running";
     run.stage = "planning";
     run.updatedAt = nowIso();
+
+    const goal = this.getEffectiveRunGoal(run);
+    const devopsSpecialization = this._classifyDevopsGoal(goal);
+
     this.pushDetailedEvent(run.id, "worker", "status", "DevOps pipeline selected.", [
+      `Specialization: ${devopsSpecialization}`,
       "Planning environment, workflow, or infrastructure changes directly in the selected project."
     ]);
     await this.persist();
-    await this.runActionAgent(runId, "devops_agent", "Apply the requested DevOps or workflow changes.");
+
+    const workspacePath = project.workspacePath;
+    const contextBundle = await this.refreshProjectContext(run.projectId, "devops-run", workspacePath);
+    this.attachContextArtifacts(run.id, contextBundle);
+    const contextInjection = this.buildContextInjection(run, contextBundle);
+    const environment = this.getEnvironmentSnapshot(run.id) || await this.captureEnvironmentSnapshot(run, workspacePath);
+
+    const devopsPrompt = this._selectDevopsPrompt(devopsSpecialization, goal, contextInjection);
+
+    const devopsPlan = await this.providers.generateJson<PlanningPayload>(
+      provider,
+      model,
+      devopsPrompt,
+      JSON.stringify({
+        goal,
+        context: JSON.parse(contextInjection),
+        workspaceContext: workspacePath,
+        environment
+      })
+    );
+
+    const normalizedPlanning = normalizePlanningPayload(devopsPlan);
+    this.attachArtifact(run.id, "plan", "DevOps Plan", JSON.stringify(normalizedPlanning, null, 2));
+    this.pushDetailedEvent(run.id, "planner", "decision", "DevOps plan prepared.", [
+      ...normalizedPlanning.tasks.slice(0, 6).map((task, index) => `Task ${index + 1}: ${task}`)
+    ]);
+    await this.persist();
+
+    await this.executeRun(run.id, {
+      reason: `Apply the requested DevOps or workflow changes (specialization: ${devopsSpecialization}).`,
+      focusTasks: normalizedPlanning.tasks.slice(0, 4),
+      source: "initial"
+    });
+  }
+
+  private _classifyDevopsGoal(goal: string): string {
+    const lower = goal.toLowerCase();
+    if (/docker|container|containeriz|dockerfile|docker-compose|compose/i.test(lower)) {
+      return "docker_deploy";
+    }
+    if (/ci.?cd|pipeline|github.?action|jenkins|gitlab.?ci|azure.?devops|travis|build.?pipeline/i.test(lower)) {
+      return "cicd";
+    }
+    if (/terraform|pulumi|cloud.?formation|infra|infrastructure|cloud.?provider|aws|azure|gcp/i.test(lower)) {
+      return "infrastructure";
+    }
+    if (/deploy|deployment|rollback|zero.?downtime|prod|production|staging/i.test(lower)) {
+      return "deploy";
+    }
+    if (/network|firewall|dns|ssl|tls|certificate|proxy|gateway|load.?balan|cors|rate.?limit/i.test(lower)) {
+      return "network";
+    }
+    return "docker_deploy";
+  }
+
+  private _selectDevopsPrompt(specialization: string, goal: string, contextInjection: string): string {
+    const prompts: Record<string, string> = {
+      docker_deploy: DEVOPS_DOCKER_PROMPT,
+      cicd: DEVOPS_CICD_PROMPT,
+      infrastructure: DEVOPS_INFRA_PROMPT,
+      deploy: DEVOPS_DEPLOY_PROMPT,
+      network: DEVOPS_NETWORK_PROMPT
+    };
+    const base = prompts[specialization] || DEVOPS_AGENT_PROMPT;
+    return `${base}\n\n---\n\nGoal: ${goal}`;
   }
 
   private async projectRun(runId: string): Promise<void> {

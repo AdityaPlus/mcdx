@@ -14,6 +14,7 @@ export interface KnowledgeQuery {
   goal: string;
   workspacePath: string;
   topK?: number;
+  workspaceFiles?: string[];
 }
 
 export interface KnowledgeResult {
@@ -119,11 +120,11 @@ export class KnowledgeStore {
     return this.memories.find((m) => m.threadId === entry.threadId && m.projectId === entry.projectId) || this.memories[0];
   }
 
-  async queryKnowledge(query: KnowledgeQuery): Promise<KnowledgeResult> {
+async queryKnowledge(query: KnowledgeQuery): Promise<KnowledgeResult> {
     const queryTerms = extractTerms(query.goal);
-    const workspaceFiles = await this._getWorkspaceFiles(query.workspacePath);
+    const workspaceFiles = query.workspaceFiles || [];
 
- const scored = this.knowledge
+  const scored = this.knowledge
       .map((entry) => {
         const goalScore = scoreOverlap(queryTerms, entry.goal);
         const summaryScore = scoreOverlap(queryTerms, entry.summary);
