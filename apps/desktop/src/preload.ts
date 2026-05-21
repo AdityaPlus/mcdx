@@ -25,6 +25,18 @@ const api = {
   resolveApproval: (input: ResolveApprovalInput) => ipcRenderer.invoke("mcodex:resolveApproval", input),
   pickWorkspace: () => ipcRenderer.invoke("mcodex:pickWorkspace") as Promise<string | null>,
   openPath: (targetPath: string) => ipcRenderer.invoke("mcodex:openPath", targetPath) as Promise<string>,
+  startTerminal: (input: { command: string; cwd: string; shell?: string; timeoutMs?: number }) =>
+    ipcRenderer.invoke("mcodex:startTerminal", input),
+  writeTerminal: (sessionId: string, input: string) =>
+    ipcRenderer.invoke("mcodex:writeTerminal", sessionId, input),
+  stopTerminal: (sessionId: string) => ipcRenderer.invoke("mcodex:stopTerminal", sessionId),
+  getTerminalOutput: (sessionId: string) => ipcRenderer.invoke("mcodex:getTerminalOutput", sessionId),
+  listTerminals: () => ipcRenderer.invoke("mcodex:listTerminals"),
+  navigateBrowser: (url: string) => ipcRenderer.invoke("mcodex:navigateBrowser", url),
+  evaluateBrowser: (expression: string) => ipcRenderer.invoke("mcodex:evaluateBrowser", expression),
+  browserScreenshot: () => ipcRenderer.invoke("mcodex:browserScreenshot"),
+  getBrowserPage: () => ipcRenderer.invoke("mcodex:browserGetPage"),
+  clearBrowser: () => ipcRenderer.invoke("mcodex:clearBrowser"),
   onSnapshot: (listener: (snapshot: Snapshot) => void) => {
     const wrapped = (_event: unknown, payload: Snapshot) => listener(payload);
     ipcRenderer.on("mcodex:snapshot", wrapped);

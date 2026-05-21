@@ -3,16 +3,20 @@ import type { ReactNode, UIEvent } from "react";
 import type {
   ApprovalRequest,
   Artifact,
+  ExecutionTrace,
+  FileInsight,
   Project,
+  ProjectContext,
   ProviderProfile,
   ProviderTestResult,
   Run,
   RunEvent,
+  RunSummaryRecord,
   Snapshot,
   Thread
 } from "@mcodex/shared";
 import { bridgeMode, desktopApi } from "./bridge";
-import { DiffRenderer, DiffCollapsible, FileTree } from "./components/DiffRenderer";
+import { DiffRenderer } from "./components/DiffRenderer";
 import "./styles.css";
 
 type DiffCacheKey = string;
@@ -344,6 +348,57 @@ export default function App() {
     selectedProject?.name || projectName.trim() || inferProjectNameFromPath(workspacePath) || "workspace";
   const activeWorkspacePath = selectedProject?.workspacePath || workspacePath.trim();
   const latestRun = runs[0];
+  const latestRunTrace = latestRun
+    ? snapshot.executionTraces.find((trace) => trace.runId === latestRun.id)
+    : undefined;
+  const latestRunSummary = latestRun
+    ? snapshot.runSummaries.find((summary) => summary.runId === latestRun.id)
+    : undefined;
+  const selectedProjectContext = selectedProject
+    ? snapshot.projectContexts.find((context) => context.projectId === selectedProject.id)
+    : undefined;
+  const selectedFileInsights = selectedProject
+    ? snapshot.fileInsights
+      .filter((insight) => insight.projectId === selectedProject.id)
+      .slice()
+      .sort((left, right) => sortFileInsights(left, right))
+    : [];
+  const selectedContextUpdates = selectedProject
+    ? snapshot.contextUpdates
+      .filter((update) => update.projectId === selectedProject.id)
+      .slice()
+      .sort((left, right) => Date.parse(right.createdAt) - Date.parse(left.createdAt))
+      .slice(0, 8)
+    : [];
+  const selectedExecutionTraces = selectedProject
+    ? snapshot.executionTraces
+      .filter((trace) => trace.projectId === selectedProject.id)
+      .slice()
+      .sort((left, right) => Date.parse(right.updatedAt) - Date.parse(left.updatedAt))
+      .slice(0, 8)
+    : [];
+  const selectedRunSummaries = selectedProject
+    ? snapshot.runSummaries
+      .filter((summary) => summary.projectId === selectedProject.id)
+      .slice()
+      .sort((left, right) => Date.parse(right.updatedAt) - Date.parse(left.updatedAt))
+      .slice(0, 6)
+    : [];
+  const selectedHistoricalKnowledge = selectedProject
+    ? snapshot.historicalKnowledge
+      .filter((entry) => entry.projectId === selectedProject.id)
+      .slice()
+      .sort((left, right) => Date.parse(right.updatedAt) - Date.parse(left.updatedAt))
+      .slice(0, 6)
+    : [];
+  const selectedRollbackSnapshots = selectedProject
+    ? snapshot.rollbackSnapshots
+      .filter((rollback) => rollback.projectId === selectedProject.id)
+      .slice()
+      .sort((left, right) => Date.parse(right.updatedAt) - Date.parse(left.updatedAt))
+      .slice(0, 4)
+    : [];
+  const latestContextUpdate = selectedContextUpdates[0];
   const hasActiveRun = runs.some((run) =>
     run.status === "queued" || run.status === "running" || run.status === "waiting_approval"
   );
@@ -463,6 +518,22 @@ export default function App() {
       );
     } catch (error) {
       setStatusMessage(error instanceof Error ? error.message : "Failed to create run.");
+    }
+  }
+
+  async function handleRetryRun(run: Run) {
+    try {
+      if (hasActiveRun) {
+        setStatusMessage("A run is already in progress for this project. Wait for it to finish before retrying.");
+        return;
+      }
+
+      const retry = await desktopApi.retryRun(run.id);
+      setSelectedProjectId(retry.projectId);
+      setSelectedThreadId(retry.threadId);
+      setStatusMessage("Retry started. The activity stream will follow the new run.");
+    } catch (error) {
+      setStatusMessage(error instanceof Error ? error.message : "Failed to retry run.");
     }
   }
 
@@ -620,15 +691,6 @@ export default function App() {
     }
   }
 
-  async function handleRetryRun(runId: string) {
-    try {
-      await desktopApi.retryRun(runId);
-      setStatusMessage("Retry started from the same prompt.");
-    } catch (error) {
-      setStatusMessage(error instanceof Error ? error.message : "Failed to retry run.");
-    }
-  }
-
   async function handleDeleteProject(project: Project) {
     const confirmed = window.confirm(
       `Delete project "${project.name}" from mCodex? This removes its thread, runs, events, approvals, and artifacts from app state, but does not delete files in the workspace folder.`
@@ -779,6 +841,24 @@ export default function App() {
                     </button>
                   </button>
                 </div>
+                {/* {project.id === selectedProject?.id && threads.length > 0 ? (
+                  <div className="thread-list">
+                    {threads.map((thread) => (
+                      <button
+                        key={thread.id}
+                        className={`thread-link ${thread.id === selectedThreadId ? "thread-link-active" : ""}`}
+                        onClick={() => handleThreadSelect(thread)}
+                      >
+                        <span className="thread-link-title">{thread.title}</span>
+                        <span className="thread-link-meta">{formatRelativeTime(thread.updatedAt)}</span>
+                      </button>
+                    ))}
+                    <button className="thread-link" onClick={handleNewThreadShortcut}>
+                      <span className="thread-link-title">New thread</span>
+                      <span className="thread-link-meta">Ready</span>
+                    </button>
+                  </div>
+                ) : null} */}
               </div>
             ))}
           </div>
@@ -840,6 +920,14 @@ export default function App() {
               <SparklesIcon />
             </ToolbarButton>
             <ToolbarButton
+              label="Workspace intelligence"
+              active={activePanel === "filetree"}
+              badge={selectedFileInsights.length || undefined}
+              onClick={() => setActivePanel("filetree")}
+            >
+              <FileTreeIcon />
+            </ToolbarButton>
+            <ToolbarButton
               label="Artifacts"
               active={activePanel === "artifacts"}
               badge={artifacts.length || undefined}
@@ -851,7 +939,7 @@ export default function App() {
         </header>
 
         <div className="notice-stack">
-          {bridgeMode !== "live" ? (
+          {/* {bridgeMode !== "live" ? (
             <NoticeCard
               tone={bridgeMode === "missing" ? "error" : "info"}
               title={bridgeMode === "missing" ? "Desktop bridge missing" : "Mock mode active"}
@@ -880,7 +968,7 @@ export default function App() {
 
           {latestRun && latestRun.status === "done" ? (
             <RunSummaryCard run={latestRun} />
-          ) : null}
+          ) : null} */}
         </div>
 
         <div
@@ -907,33 +995,44 @@ export default function App() {
             </div>
           ) : (
             <div className="conversation-stage" style={{ width: "100%" }}>
+              {latestRun ? (
+                <RunActivityHeader
+                  run={latestRun}
+                  trace={latestRunTrace}
+                  summary={latestRunSummary}
+                  artifactCount={artifacts.filter((artifact) => artifact.runId === latestRun.id).length}
+                  eventCount={timelineEvents.filter((event) => event.runId === latestRun.id).length}
+                  approvalCount={approvals.filter((approval) => approval.runId === latestRun.id).length}
+                  onRetry={() => void handleRetryRun(latestRun)}
+                  retryDisabled={hasActiveRun}
+                />
+              ) : null}
               <div className="event-feed">
-                {/* {visibleTimelineEvents.length < timelineEvents.length ? (
-                  <div className="event-load-indicator">
-                    Scroll up to load older messages
-                  </div>
-                ) : null} */}
-                {visibleTimelineEvents.map((event) => {
-                  const hasDiff = /^diff --git|^\+\+\+ (b\/)/m.test(event.message) || /^File:/m.test(event.message);
-                  return (
-                    <article key={event.id} className={`pre-line event-card event-card-${event.source} event-kind-${event.kind}`}>
-                      {hasDiff ? (
-                        <DiffMessageRenderer message={event.message} />
-                      ) : (
-                        <pre style={{ margin: 0, whiteSpace: "pre-wrap", wordBreak: "break-word", fontSize: 13, lineHeight: 1.6 }}>{event.message}</pre>
-                      )}
-                    </article>
-                  );
-                })}
-                {hasActiveRun ? (
-                  <article className="event-card event-card-assistant loading">
+                {visibleTimelineEvents.map((event) => (
+                  <RunEventCard key={event.id} event={event} run={runs.find((run) => run.id === event.runId)} />
+                ))}
+                {/* {hasActiveRun ? (
+                  <article className="run-event-card run-event-loading">
+                    <div className="run-event-rail">
+                      <span className="run-event-icon run-event-icon-active">
+                        <ClockIcon />
+                      </span>
+                    </div>
+                    <div className="run-event-main">
+                      <header className="run-event-header">
+                        <div>
+                          <span className="run-event-kicker">System</span>
+                          <strong>Listening for the next event</strong>
+                        </div>
+                      </header>
                     <div className="typing-indicator">
                       <span />
                       <span />
                       <span />
                     </div>
+                    </div>
                   </article>
-                ) : null}
+                ) : null} */}
               </div>
             </div>
           )}
@@ -1040,6 +1139,7 @@ export default function App() {
                   value={selectedModel}
                   placeholder="Model id"
                   hidden
+                  readOnly
                 />
               </div>
 
@@ -1058,7 +1158,7 @@ export default function App() {
 
             <div className="composer-meta">
               <span>
-                {selectedProvider ? `${selectedProvider.label} · ${effectiveModel || "choose model"}` : "Choose a provider"}
+                {selectedProvider ? `${selectedProvider.label} / ${effectiveModel || "choose model"}` : "Choose a provider"}
               </span>
               <span>
                 {hasActiveRun
@@ -1357,6 +1457,19 @@ export default function App() {
               </section>
             ) : null}
 
+            {activePanel === "filetree" ? (
+              <WorkspaceIntelligencePanel
+                context={selectedProjectContext}
+                fileInsights={selectedFileInsights}
+                contextUpdates={selectedContextUpdates}
+                executionTraces={selectedExecutionTraces}
+                runSummaries={selectedRunSummaries}
+                historicalKnowledge={selectedHistoricalKnowledge}
+                rollbackSnapshots={selectedRollbackSnapshots}
+                latestChangedFiles={latestContextUpdate?.changedFiles || []}
+              />
+            ) : null}
+
             {activePanel === "artifacts" ? (
               <section className="drawer-section">
                 <div className="drawer-section-head">
@@ -1468,6 +1581,393 @@ function ArtifactCard({ artifact }: { artifact: Artifact }) {
   );
 }
 
+function RunActivityHeader({
+  approvalCount,
+  artifactCount,
+  eventCount,
+  onRetry,
+  retryDisabled,
+  run,
+  summary,
+  trace
+}: {
+  approvalCount: number;
+  artifactCount: number;
+  eventCount: number;
+  onRetry: () => void;
+  retryDisabled: boolean;
+  run: Run;
+  summary?: RunSummaryRecord;
+  trace?: ExecutionTrace;
+}) {
+  const progress = getRunProgressPercent(run);
+  const changedFileCount = trace?.changedFiles.length || 0;
+  const commandCount = trace?.commands.length || 0;
+
+  return (
+    <article className="run-activity-header">
+      <header className="run-activity-titlebar">
+        <div>
+          <span className={`status-chip status-chip-${run.status}`}>{run.status}</span>
+          <h2>{run.goal}</h2>
+        </div>
+        {run.status === "done" || run.status === "error" || run.status === "cancelled" ? (
+          <button className="ghost-button" onClick={onRetry} disabled={retryDisabled}>
+            Retry
+          </button>
+        ) : null}
+      </header>
+
+      <div className="run-progress-track" aria-hidden="true">
+        <span style={{ width: `${progress}%` }} />
+      </div>
+
+      <div className="run-activity-metrics">
+        <span>{humanizeStage(run.stage)}</span>
+        <span>{eventCount} events</span>
+        <span>{changedFileCount} files</span>
+        <span>{commandCount} commands</span>
+        <span>{artifactCount} artifacts</span>
+        {approvalCount ? <span>{approvalCount} approvals</span> : null}
+      </div>
+
+      {summary ? (
+        <p className="run-activity-summary">{summary.overview}</p>
+      ) : null}
+    </article>
+  );
+}
+
+function RunEventCard({ event, run }: { event: RunEvent; run?: Run }) {
+  const parsed = parseRunEventMessage(event.message);
+  const hasDiff = eventHasDiff(event.message);
+  const tone = getEventTone(event);
+  const headline = parsed.headline || (event.kind === "goal" ? run?.goal : humanizeEventKind(event.kind)) || "Run event";
+  const visibleDetails = parsed.details.slice(0, 5);
+  const hiddenDetails = parsed.details.slice(5);
+
+  return (
+    <article className={`run-event-card run-event-card-${event.source} run-event-${tone} run-event-source-${event.source} run-event-kind-${event.kind}`}>
+      {/* <div className="run-event-rail"> */}
+        {/* <span className={`run-event-icon run-event-icon-${tone}`}>{renderEventIcon(event, tone)}</span> */}
+      {/* </div> */}
+      <div className={`run-event-main`}>
+        <header className="run-event-header">
+          <div>
+            {/* <span className="run-event-kicker">
+              {humanizeSource(event.source)} / {humanizeEventKind(event.kind)}
+            </span> */}
+            <strong>{headline}</strong>
+          </div>
+          <time>{formatClock(event.timestamp)}</time>
+        </header>
+
+        {visibleDetails.length ? (
+          <ul className="run-event-details-list">
+            {visibleDetails.map((detail, index) => (
+              <li key={`${event.id}-${index}`}>{detail}</li>
+            ))}
+          </ul>
+        ) : null}
+
+        {hiddenDetails.length ? (
+          <details className="run-event-more">
+            <summary>{hiddenDetails.length} more</summary>
+            <ul className="run-event-details-list">
+              {hiddenDetails.map((detail, index) => (
+                <li key={`${event.id}-hidden-${index}`}>{detail}</li>
+              ))}
+            </ul>
+          </details>
+        ) : null}
+
+        {hasDiff ? (
+          <div className="run-event-code">
+            <DiffMessageRenderer message={event.message} />
+          </div>
+        ) : null}
+
+        {event.kind === "stream" ? (
+          <div className="run-event-stream-pulse" aria-hidden="true">
+            <span />
+            <span />
+            <span />
+          </div>
+        ) : null}
+      </div>
+    </article>
+  );
+}
+
+function WorkspaceIntelligencePanel({
+  context,
+  contextUpdates,
+  executionTraces,
+  fileInsights,
+  historicalKnowledge,
+  latestChangedFiles,
+  rollbackSnapshots,
+  runSummaries
+}: {
+  context?: ProjectContext;
+  contextUpdates: Snapshot["contextUpdates"];
+  executionTraces: ExecutionTrace[];
+  fileInsights: FileInsight[];
+  historicalKnowledge: Snapshot["historicalKnowledge"];
+  latestChangedFiles: string[];
+  rollbackSnapshots: Snapshot["rollbackSnapshots"];
+  runSummaries: RunSummaryRecord[];
+}) {
+  const entryFiles = fileInsights.filter((insight) => insight.isEntryPoint).length;
+  const coreFiles = fileInsights.filter((insight) => insight.isCoreModule).length;
+  const latestTrace = executionTraces[0];
+  const changedFiles = Array.from(new Set([...latestChangedFiles, ...(latestTrace?.changedFiles || [])]));
+
+  return (
+    <section className="drawer-section">
+      <div className="drawer-section-head">
+        <span>Project map</span>
+        <span>{fileInsights.length} files</span>
+      </div>
+
+      {context ? (
+        <article className="intelligence-card">
+          <header className="intelligence-card-head">
+            <strong>{context.summary}</strong>
+            <time>{formatRelativeTime(context.updatedAt)}</time>
+          </header>
+          <p>{context.purpose}</p>
+          {context.techStack.length ? (
+            <div className="intelligence-chip-row">
+              {context.techStack.map((item) => (
+                <span key={item}>{item}</span>
+              ))}
+            </div>
+          ) : null}
+        </article>
+      ) : (
+        <div className="drawer-empty">Project intelligence will appear after the first run indexes the workspace.</div>
+      )}
+
+      <div className="intelligence-stat-grid">
+        <MiniStat label="Entry" value={entryFiles} />
+        <MiniStat label="Core" value={coreFiles} />
+        <MiniStat label="Updates" value={contextUpdates.length} />
+        <MiniStat label="Traces" value={executionTraces.length} />
+      </div>
+
+      {fileInsights.length ? (
+        <article className="intelligence-card">
+          <header className="intelligence-card-head">
+            <strong>Files</strong>
+            <span>{changedFiles.length} changed</span>
+          </header>
+          <WorkspaceFileTree files={fileInsights.map((insight) => insight.path)} changedFiles={changedFiles} />
+        </article>
+      ) : null}
+
+      {executionTraces.length ? (
+        <>
+          <div className="drawer-section-head">
+            <span>Execution traces</span>
+            <span>{executionTraces.length}</span>
+          </div>
+          <div className="drawer-list">
+            {executionTraces.map((trace) => (
+              <ExecutionTraceCard key={trace.id} trace={trace} />
+            ))}
+          </div>
+        </>
+      ) : null}
+
+      {runSummaries.length ? (
+        <>
+          <div className="drawer-section-head">
+            <span>Run summaries</span>
+            <span>{runSummaries.length}</span>
+          </div>
+          <div className="drawer-list">
+            {runSummaries.map((summary) => (
+              <RunMemoryCard key={summary.id} summary={summary} />
+            ))}
+          </div>
+        </>
+      ) : null}
+
+      {historicalKnowledge.length ? (
+        <>
+          <div className="drawer-section-head">
+            <span>Learned patterns</span>
+            <span>{historicalKnowledge.length}</span>
+          </div>
+          <div className="drawer-list">
+            {historicalKnowledge.map((entry) => (
+              <article key={entry.id} className="intelligence-card">
+                <header className="intelligence-card-head">
+                  <strong>{entry.goal}</strong>
+                  <time>{formatRelativeTime(entry.updatedAt)}</time>
+                </header>
+                <p>{entry.summary}</p>
+                <CompactList items={entry.solutionPatterns} limit={3} />
+              </article>
+            ))}
+          </div>
+        </>
+      ) : null}
+
+      {rollbackSnapshots.length ? (
+        <>
+          <div className="drawer-section-head">
+            <span>Rollback snapshots</span>
+            <span>{rollbackSnapshots.length}</span>
+          </div>
+          <div className="drawer-list">
+            {rollbackSnapshots.map((snapshot) => (
+              <article key={snapshot.id} className="intelligence-card">
+                <header className="intelligence-card-head">
+                  <strong>{snapshot.files.length} files captured</strong>
+                  <time>{formatRelativeTime(snapshot.updatedAt)}</time>
+                </header>
+                <CompactList items={snapshot.files.map((file) => file.path)} limit={4} />
+              </article>
+            ))}
+          </div>
+        </>
+      ) : null}
+    </section>
+  );
+}
+
+function MiniStat({ label, value }: { label: string; value: number }) {
+  return (
+    <div className="mini-stat">
+      <strong>{value}</strong>
+      <span>{label}</span>
+    </div>
+  );
+}
+
+interface WorkspaceTreeNode {
+  name: string;
+  path: string;
+  children: Map<string, WorkspaceTreeNode>;
+  isFile: boolean;
+}
+
+function WorkspaceFileTree({ files, changedFiles }: { files: string[]; changedFiles: string[] }) {
+  const tree = useMemo(() => buildWorkspaceTree(files), [files]);
+  const changed = useMemo(
+    () => new Set(changedFiles.map((file) => normalizeWorkspaceTreePath(file))),
+    [changedFiles]
+  );
+  const [expanded, setExpanded] = useState<Set<string>>(new Set(["", "apps", "src", "packages"]));
+
+  const toggle = (path: string) => {
+    setExpanded((current) => {
+      const next = new Set(current);
+      if (next.has(path)) next.delete(path);
+      else next.add(path);
+      return next;
+    });
+  };
+
+  const isChanged = (path: string) => {
+    const normalizedPath = normalizeWorkspaceTreePath(path);
+    return changed.has(normalizedPath) || [...changed].some((entry) => entry.startsWith(`${normalizedPath}/`));
+  };
+
+  const renderNode = (node: WorkspaceTreeNode, depth: number): ReactNode[] => {
+    return [...node.children.values()]
+      .sort((left, right) => Number(left.isFile) - Number(right.isFile) || left.name.localeCompare(right.name))
+      .flatMap((child) => {
+        if (child.isFile) {
+          return [(
+            <div
+              key={child.path}
+              className={`workspace-tree-row ${isChanged(child.path) ? "workspace-tree-row-changed" : ""}`}
+              style={{ paddingLeft: depth * 14 }}
+            >
+              <span>{isChanged(child.path) ? "*" : "-"}</span>
+              <span>{child.name}</span>
+            </div>
+          )];
+        }
+
+        const isOpen = expanded.has(child.path);
+        return [(
+          <div key={child.path}>
+            <button
+              type="button"
+              className="workspace-tree-folder"
+              style={{ paddingLeft: depth * 14 }}
+              onClick={() => toggle(child.path)}
+            >
+              <span>{isOpen ? "v" : ">"}</span>
+              <span>{child.name}/</span>
+            </button>
+            {isOpen ? renderNode(child, depth + 1) : null}
+          </div>
+        )];
+      });
+  };
+
+  return <div className="workspace-tree">{renderNode(tree, 0)}</div>;
+}
+
+function ExecutionTraceCard({ trace }: { trace: ExecutionTrace }) {
+  const latestCommand = trace.commands[trace.commands.length - 1];
+
+  return (
+    <article className="intelligence-card">
+      <header className="intelligence-card-head">
+        <strong>{trace.task}</strong>
+        <time>{formatRelativeTime(trace.updatedAt)}</time>
+      </header>
+      <div className="intelligence-chip-row">
+        <span>{trace.changedFiles.length} files</span>
+        <span>{trace.commands.length} commands</span>
+        <span>{trace.artifacts.length} artifacts</span>
+      </div>
+      {latestCommand ? (
+        <p>
+          {latestCommand.success ? "Passed" : "Failed"}: {latestCommand.command}
+        </p>
+      ) : null}
+      <CompactList items={trace.changedFiles} limit={4} />
+    </article>
+  );
+}
+
+function RunMemoryCard({ summary }: { summary: RunSummaryRecord }) {
+  return (
+    <article className="intelligence-card">
+      <header className="intelligence-card-head">
+        <strong>{summary.overview}</strong>
+        <time>{formatRelativeTime(summary.updatedAt)}</time>
+      </header>
+      <CompactList items={[...summary.whatBuilt, ...summary.remainingWork]} limit={4} />
+    </article>
+  );
+}
+
+function CompactList({ items, limit }: { items: string[]; limit: number }) {
+  const visible = items.filter(Boolean).slice(0, limit);
+  const hidden = Math.max(0, items.filter(Boolean).length - visible.length);
+
+  if (visible.length === 0) {
+    return null;
+  }
+
+  return (
+    <div className="compact-list">
+      {visible.map((item) => (
+        <span key={item}>{item}</span>
+      ))}
+      {hidden ? <span>+{hidden} more</span> : null}
+    </div>
+  );
+}
+
 function renderSuggestionIcon(icon: "build" | "write" | "plan") {
   if (icon === "build") {
     return <BuildIcon />;
@@ -1495,6 +1995,10 @@ function getDrawerTitle(activePanel: PanelKey): string {
 
   if (activePanel === "artifacts") {
     return "Artifacts";
+  }
+
+  if (activePanel === "filetree") {
+    return "Workspace intelligence";
   }
 
   return "Panel";
@@ -1551,6 +2055,168 @@ function humanizeSource(source: RunEvent["source"]): string {
 
 function humanizeEventKind(kind: RunEvent["kind"]): string {
   return kind.charAt(0).toUpperCase() + kind.slice(1);
+}
+
+function sortFileInsights(left: FileInsight, right: FileInsight): number {
+  const leftScore = getFileInsightScore(left);
+  const rightScore = getFileInsightScore(right);
+  return rightScore - leftScore || left.path.localeCompare(right.path);
+}
+
+function getFileInsightScore(insight: FileInsight): number {
+  let score = 0;
+  if (insight.isEntryPoint) score += 100;
+  if (insight.isCoreModule) score += 80;
+  if (insight.role === "config") score += 60;
+  if (insight.role === "docs") score += 30;
+  if (insight.role === "test") score += 20;
+  return score;
+}
+
+function buildWorkspaceTree(files: string[]): WorkspaceTreeNode {
+  const root: WorkspaceTreeNode = { name: "", path: "", children: new Map(), isFile: false };
+
+  for (const file of files) {
+    const normalizedPath = normalizeWorkspaceTreePath(file);
+    if (!normalizedPath) continue;
+
+    const parts = normalizedPath.split("/").filter(Boolean);
+    let current = root;
+
+    parts.forEach((part, index) => {
+      const childPath = parts.slice(0, index + 1).join("/");
+      const isFile = index === parts.length - 1;
+      let child = current.children.get(part);
+
+      if (!child) {
+        child = {
+          name: part,
+          path: childPath,
+          children: new Map(),
+          isFile
+        };
+        current.children.set(part, child);
+      }
+
+      if (isFile) {
+        child.isFile = true;
+      }
+
+      current = child;
+    });
+  }
+
+  return root;
+}
+
+function normalizeWorkspaceTreePath(file: string): string {
+  return file.replace(/\\/g, "/").replace(/^\.?\//, "").trim();
+}
+
+function getRunProgressPercent(run: Run): number {
+  const stageOrder: Run["stage"][] = [
+    "intake",
+    "spec",
+    "architecture",
+    "planning",
+    "execution",
+    "review",
+    "qa",
+    "done"
+  ];
+
+  if (run.status === "done") {
+    return 100;
+  }
+
+  if (run.status === "error" || run.status === "cancelled") {
+    return Math.max(12, ((stageOrder.indexOf(run.stage) + 1) / stageOrder.length) * 100);
+  }
+
+  const index = Math.max(0, stageOrder.indexOf(run.stage));
+  return Math.max(8, Math.round(((index + 0.45) / stageOrder.length) * 100));
+}
+
+function parseRunEventMessage(message: string): { headline: string; details: string[] } {
+  const lines = message
+    .replace(/\r\n/g, "\n")
+    .split("\n")
+    .map((line) => line.trim())
+    .filter(Boolean);
+
+  if (lines.length === 0) {
+    return { headline: "", details: [] };
+  }
+
+  return {
+    headline: lines[0],
+    details: lines.slice(1).map((line) => line.replace(/^[-*]\s+/, ""))
+  };
+}
+
+function eventHasDiff(message: string): boolean {
+  return /^diff --git|^\+\+\+ (b\/)|^File:/m.test(message);
+}
+
+function getEventTone(event: RunEvent): "active" | "success" | "warning" | "danger" | "decision" | "stream" | "neutral" {
+  const message = event.message.toLowerCase();
+
+  if (event.kind === "stream") {
+    return "stream";
+  }
+
+  if (/failed|error|blocked|rejected|unavailable|stopped|cancelled/.test(message)) {
+    return "danger";
+  }
+
+  if (/completed|passed|done|wrote|prepared|captured|granted|ready/.test(message)) {
+    return "success";
+  }
+
+  if (/waiting|approval|required/.test(message) || event.kind === "approval") {
+    return "warning";
+  }
+
+  if (event.kind === "decision") {
+    return "decision";
+  }
+
+  if (/running|starting|working|drafting|inspecting|reviewing|planning|generating/.test(message)) {
+    return "active";
+  }
+
+  return "neutral";
+}
+
+function renderEventIcon(
+  event: RunEvent,
+  tone: "active" | "success" | "warning" | "danger" | "decision" | "stream" | "neutral"
+) {
+  if (tone === "success") {
+    return <CheckIcon />;
+  }
+
+  if (tone === "danger") {
+    return <AlertIcon />;
+  }
+
+  if (tone === "warning") {
+    return <ShieldIcon />;
+  }
+
+  if (tone === "decision") {
+    return <SparklesIcon />;
+  }
+
+  if (tone === "stream") {
+    return <ClockIcon />;
+  }
+
+  if (event.kind === "goal") {
+    return <SendIcon />;
+  }
+
+  return <ActivityIcon />;
 }
 
 function upsertRunEvent(events: RunEvent[], event: RunEvent): RunEvent[] {
@@ -1709,6 +2375,81 @@ function StackIcon() {
     <IconBase>
       <path
         d="m12 4 8 4.25L12 12.5 4 8.25 12 4Zm8 7L12 15.25 4 11M20 13.75 12 18l-8-4.25"
+        fill="none"
+        stroke="currentColor"
+        strokeWidth="1.7"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+      />
+    </IconBase>
+  );
+}
+
+function FileTreeIcon() {
+  return (
+    <IconBase>
+      <path
+        d="M6.5 5.5h4.25l1.5 2H18a2 2 0 0 1 2 2v1.25M6.5 5.5A2.5 2.5 0 0 0 4 8v8.5A2.5 2.5 0 0 0 6.5 19H18a2 2 0 0 0 2-2v-6.25M8 12h3m-3 3h6m-3-3v3"
+        fill="none"
+        stroke="currentColor"
+        strokeWidth="1.65"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+      />
+    </IconBase>
+  );
+}
+
+function ActivityIcon() {
+  return (
+    <IconBase>
+      <path
+        d="M4 12h3l2-5 4 10 2-5h5"
+        fill="none"
+        stroke="currentColor"
+        strokeWidth="1.8"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+      />
+    </IconBase>
+  );
+}
+
+function ClockIcon() {
+  return (
+    <IconBase>
+      <path
+        d="M12 5a7 7 0 1 1 0 14 7 7 0 0 1 0-14Zm0 3.25V12l2.5 1.5"
+        fill="none"
+        stroke="currentColor"
+        strokeWidth="1.7"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+      />
+    </IconBase>
+  );
+}
+
+function CheckIcon() {
+  return (
+    <IconBase>
+      <path
+        d="m5.5 12.5 4 4 9-9"
+        fill="none"
+        stroke="currentColor"
+        strokeWidth="1.9"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+      />
+    </IconBase>
+  );
+}
+
+function AlertIcon() {
+  return (
+    <IconBase>
+      <path
+        d="M12 4.5 20 18H4L12 4.5Zm0 4.75v4.2m0 2.75h.01"
         fill="none"
         stroke="currentColor"
         strokeWidth="1.7"
@@ -1943,7 +2684,7 @@ function DiffMessageRenderer({ message }: { message: string }) {
         )}
         {activeTab === "files" && (
           parsedFiles.length > 0 ? (
-            <FileTree files={parsedFiles.map((f) => f.path)} changedFiles={parsedFiles.map((f) => f.path)} />
+            <WorkspaceFileTree files={parsedFiles.map((f) => f.path)} changedFiles={parsedFiles.map((f) => f.path)} />
           ) : (
             <div style={{ color: "#484f58" }}>No files in this message.</div>
           )

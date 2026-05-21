@@ -5362,7 +5362,7 @@ function formatProviderStreamMessage(
     `${verb}: ${activity.title}`,
     activity.detail,
     `${providerLabel} / ${model}`,
-    `${progress} · ${elapsedSeconds}s elapsed`
+    `${progress} / ${elapsedSeconds}s elapsed`
   ].join("\n");
 }
 
