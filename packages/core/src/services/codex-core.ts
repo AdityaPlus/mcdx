@@ -417,6 +417,9 @@ export class CodexCore extends EventEmitter {
     this.state.historicalKnowledge = this.state.historicalKnowledge.filter((entry) => entry.projectId !== projectId);
     this.state.rollbackSnapshots = this.state.rollbackSnapshots.filter((snapshot) => snapshot.projectId !== projectId);
 
+    await this.knowledgeStore.clearKnowledgeByProject(projectId);
+    await this.knowledgeStore.clearMemoriesByProject(projectId);
+
     if (this.state.settings.defaultProviderId && !this.state.providers.some((provider) => provider.id === this.state.settings.defaultProviderId)) {
       this.state.settings.defaultProviderId = this.state.providers[0]?.id;
     }
@@ -721,7 +724,7 @@ export class CodexCore extends EventEmitter {
       runInstructions: summary.runInstructions,
       testInstructions: summary.testInstructions,
       remainingWork: summary.remainingWork
-    });
+    }, run.projectId);
   }
 
   private async queryRelatedKnowledge(run: Run, goal: string): Promise<{ knowledge: string[]; patterns: string[] }> {
@@ -735,6 +738,7 @@ export class CodexCore extends EventEmitter {
     const queryResult = await this.knowledgeStore.queryKnowledge({
       goal,
       workspacePath,
+      projectId: run.projectId,
       topK: 5,
       workspaceFiles
     });

@@ -13,6 +13,7 @@ const STOP_WORDS = new Set([
 export interface KnowledgeQuery {
   goal: string;
   workspacePath: string;
+  projectId: string;
   topK?: number;
   workspaceFiles?: string[];
 }
@@ -125,6 +126,7 @@ async queryKnowledge(query: KnowledgeQuery): Promise<KnowledgeResult> {
     const workspaceFiles = query.workspaceFiles || [];
 
   const scored = this.knowledge
+      .filter((entry) => entry.projectId === query.projectId)
       .map((entry) => {
         const goalScore = scoreOverlap(queryTerms, entry.goal);
         const summaryScore = scoreOverlap(queryTerms, entry.summary);
@@ -141,6 +143,7 @@ async queryKnowledge(query: KnowledgeQuery): Promise<KnowledgeResult> {
     const maxScore = scored.length > 0 ? scored[0].score : 0;
 
     const relevantMemories = this.memories
+      .filter((m) => m.projectId === query.projectId)
       .filter((m) => {
         const goalScore = scoreOverlap(queryTerms, m.recentGoals.join(" "));
         return goalScore > 0;
@@ -159,10 +162,10 @@ async queryKnowledge(query: KnowledgeQuery): Promise<KnowledgeResult> {
     };
   }
 
-  async storeRunSummary(summary: Omit<RunSummaryRecord, "id" | "createdAt" | "updatedAt">): Promise<void> {
+  async storeRunSummary(summary: Omit<RunSummaryRecord, "id" | "createdAt" | "updatedAt">, projectId: string): Promise<void> {
   const entry: HistoricalKnowledgeEntry = {
       id: `knowledge_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`,
-      projectId: "",
+      projectId,
       sourceRunId: summary.runId,
       goal: summary.overview,
       summary: summary.overview,
@@ -214,8 +217,18 @@ async queryKnowledge(query: KnowledgeQuery): Promise<KnowledgeResult> {
     await this.save();
   }
 
+  async clearKnowledgeByProject(projectId: string): Promise<void> {
+    this.knowledge = this.knowledge.filter((entry) => entry.projectId !== projectId);
+    await this.save();
+  }
+
   async clearMemories(): Promise<void> {
     this.memories = [];
+    await this.save();
+  }
+
+  async clearMemoriesByProject(projectId: string): Promise<void> {
+    this.memories = this.memories.filter((m) => m.projectId !== projectId);
     await this.save();
   }
 }
