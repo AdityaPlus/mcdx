@@ -13,6 +13,9 @@ const MIN_CONTEXT_CHARS = 10_000;
 const SYSTEM_PROMPT_CHARS = 8_000;
 const MESSAGE_OVERHEAD = 150;
 
+// Approximate chars per token (UTF-8 average for code)
+const CHARS_PER_TOKEN = 3.5;
+
 interface ContextBudget {
   totalChars: number;
   systemPromptChars: number;
@@ -61,6 +64,20 @@ export class ContextWindowManager {
 
   getAvailableBudget(): number {
     return this.contextBudget.remaining;
+  }
+
+  // #1: Token-aware compression
+  private _countTokens(text: string): number {
+    if (!text) return 0;
+    return Math.ceil(text.length / CHARS_PER_TOKEN);
+  }
+
+  private _countHistoryTokens(): number {
+    let total = 0;
+    for (const msg of this.conversationHistory) {
+      total += this._countTokens(msg.content || "") + Math.ceil(MESSAGE_OVERHEAD / CHARS_PER_TOKEN);
+    }
+    return total;
   }
 
   async buildContextWindow({
@@ -134,6 +151,9 @@ export class ContextWindowManager {
     }
 
     const compressed: ChatMessage[] = [];
+
+    // #1: Token-aware compression - count by tokens not just messages
+    const totalHistoryTokens = this._countHistoryTokens();
     const userMessages = history.filter((m) => m.role === "user");
     const assistantMessages = history.filter((m) => m.role === "assistant");
 

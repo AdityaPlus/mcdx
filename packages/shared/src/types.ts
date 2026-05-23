@@ -141,6 +141,23 @@ export interface RunEvent {
   message: string;
 }
 
+export interface QueuedAction {
+  kind: "write-batch" | "shell";
+  files?: Array<{ path: string; reason: string; content: string }>;
+  command?: string;
+  reason?: string;
+}
+
+export interface RunMetrics {
+  totalTokens: number;
+  inputTokens: number;
+  outputTokens: number;
+  estimatedCost: number;
+  providerCalls: number;
+  stageDurations: Array<{ stage: string; durationMs: number }>;
+  completedAt?: string;
+}
+
 export interface Run {
   id: string;
   threadId: string;
@@ -157,6 +174,10 @@ export interface Run {
   autonomous: boolean;
   iterationCount: number;
   maxIterations: number;
+  tokenBudget?: number;
+  tokensUsed: number;
+  metrics?: RunMetrics;
+  executionQueue?: QueuedAction[];
   createdAt: string;
   updatedAt: string;
 }
@@ -302,8 +323,10 @@ export interface AppSettings {
   defaultModel?: string;
   preferredEditor?: Project["preferredEditor"];
   approvalPolicy?: "manual" | "trusted-workspace";
+  approvalMode?: "granular" | "batch";
   theme?: "codex-dark" | "high-contrast";
   cachedWebAccess: "disabled" | "manual" | "enabled";
+  maxRunTokenBudget?: number;
 }
 
 export interface AppState {

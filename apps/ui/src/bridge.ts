@@ -233,6 +233,16 @@ function createMockApi(): DesktopApi {
         autonomous: true,
         iterationCount: 0,
         maxIterations: 3,
+        tokenBudget: snapshot.settings.maxRunTokenBudget || 1_000_000,
+        tokensUsed: 0,
+        metrics: {
+          totalTokens: 0,
+          inputTokens: 0,
+          outputTokens: 0,
+          estimatedCost: 0,
+          providerCalls: 0,
+          stageDurations: []
+        },
         createdAt: now(),
         updatedAt: now()
       };
@@ -268,6 +278,16 @@ function createMockApi(): DesktopApi {
         autonomous: true,
         iterationCount: 0,
         maxIterations: 3,
+        tokenBudget: snapshot.settings.maxRunTokenBudget || 1_000_000,
+        tokensUsed: 0,
+        metrics: {
+          totalTokens: 0,
+          inputTokens: 0,
+          outputTokens: 0,
+          estimatedCost: 0,
+          providerCalls: 0,
+          stageDurations: []
+        },
         createdAt: now(),
         updatedAt: now()
       };

@@ -52,7 +52,7 @@ import {
 } from "../prompts.js";
 import { createDefaultState } from "../store/default-state.js";
 import { FileStateStore } from "../store/file-state-store.js";
-import { ProviderRegistry, type ProviderActivity, type ProviderStreamEvent } from "./provider-registry.js";
+import { ProviderRegistry, type ProviderActivity, type ProviderStreamEvent, isRetryableError, computeBackoffMs } from "./provider-registry.js";
 import { detectPythonPath } from "./python-path.js";
 import { createId } from "../utils/id.js";
 import { nowIso } from "../utils/time.js";
@@ -256,6 +256,8 @@ export class CodexCore extends EventEmitter {
   private browserService = new BrowserService();
   private smartRouter: SmartModelRouter | null = null;
   private _dataDir = "";
+  private contextCache = new Map<string, { fingerprint: string; contextBundle: ProjectContextBundle; injectedAt: number; ttlMs: number }>();
+  private readonly CONTEXT_CACHE_TTL_MS = 5 * 60 * 1000;
 
   constructor(dataDir: string) {
     super();
@@ -545,6 +547,7 @@ export class CodexCore extends EventEmitter {
     const model = input.model || (provider ? provider.defaultModel : this.state.settings.defaultModel);
     const timestamp = nowIso();
 
+    const tokenBudget = this.state.settings.maxRunTokenBudget || 1_000_000;
     const run: Run = {
       id: createId("run"),
       threadId: thread.id,
@@ -560,6 +563,16 @@ export class CodexCore extends EventEmitter {
       autonomous: this.state.settings.approvalPolicy === "trusted-workspace",
       iterationCount: 0,
       maxIterations: 3,
+      tokenBudget,
+      tokensUsed: 0,
+      metrics: {
+        totalTokens: 0,
+        inputTokens: 0,
+        outputTokens: 0,
+        estimatedCost: 0,
+        providerCalls: 0,
+        stageDurations: []
+      },
       createdAt: timestamp,
       updatedAt: timestamp
     };
@@ -980,10 +993,16 @@ export class CodexCore extends EventEmitter {
   private async startPmRun(runId: string, files?: import("@mcodex/shared").FileInput[]): Promise<void> {
     const run = this.requireRun(runId);
     const project = this.requireProject(run.projectId);
-    const provider = run.providerId ? this.requireProvider(run.providerId) : undefined;
-    const model = run.model;
+    let provider = run.providerId ? this.requireProvider(run.providerId) : undefined;
+    let model = run.model;
     if (!provider || !model) {
       throw new Error("Select a provider and model before starting a run.");
+    }
+    // #4: Smart model selection for the task
+    const smartSelection = this.selectModelForTask(run.goal);
+    if (smartSelection && !run.providerId) {
+      provider = smartSelection.provider;
+      model = smartSelection.model;
     }
     run.status = "running";
     run.stage = "intake";
@@ -1456,11 +1475,14 @@ export class CodexCore extends EventEmitter {
 
     this.attachArtifact(run.id, "note", "Workspace Context", workspaceContext);
 
-    const planningPayload = await this.providers.generateJson<PlanningPayload>(
+    const startMs = Date.now();
+    const contextLength = contextInjection.length + workspaceContext.length;
+    const estimatedTokens = Math.ceil(contextLength / 2.5);
+
+    const planningPayload = await this.withRetry(
       provider,
       model,
-      ACTION_PLAN_PROMPT,
-      JSON.stringify({
+      (p, m) => this.providers.generateJson<PlanningPayload>(p, m, ACTION_PLAN_PROMPT, JSON.stringify({
         agent,
         goal: this.getEffectiveRunGoal(run),
         context: JSON.parse(contextInjection),
@@ -1474,8 +1496,9 @@ export class CodexCore extends EventEmitter {
           summary: entry.analysis.summary,
           actionableInsights: entry.analysis.actionableInsights
         }))
-      })
-    );
+      })),
+      run.id);
+    this.recordProviderCall(run.id, "action-plan", Date.now() - startMs, estimatedTokens, Math.ceil(estimatedTokens * 0.7), Math.ceil(estimatedTokens * 0.3));
     const normalizedPlanning = normalizePlanningPayload(planningPayload);
     this.recordContractRepair(run.id, "Task Plan", planningPayload, normalizedPlanning);
     this.attachArtifact(run.id, "plan", "Task Plan", JSON.stringify(normalizedPlanning, null, 2));
@@ -1502,35 +1525,47 @@ export class CodexCore extends EventEmitter {
     const diagnostics = await this.runContinuousQa(run, workspacePath);
     const failedDiagnostic = diagnostics.find((entry) => !entry.result.success);
 
+    // #9: Enhanced debug - extract error patterns and correlate with source
+    const errorPatterns: Array<{ type: string; file?: string; line?: string; pattern: string }> = [];
+    if (failedDiagnostic) {
+      const output = failedDiagnostic.result.combined;
+      const fileLineMatches = output.matchAll(/(?:at\s+)?(?:.+?\()?(.+?):(\d+):(\d+)/g);
+      for (const match of fileLineMatches) {
+        const file = match[1], line = match[2];
+        if (file && line) errorPatterns.push({ type: "file-line", file, line, pattern: `File ${file}:${line} referenced in error` });
+      }
+      const errorClassMatches = output.matchAll(/(TypeError|ReferenceError|SyntaxError|RangeError|Error|Exception|panic|error:|Error:|Failed to|cannot read|undefined is not)/gi);
+      for (const match of errorClassMatches) {
+        errorPatterns.push({ type: "error-class", pattern: `Error pattern: ${match[0].trim()}` });
+      }
+      const depMatches = output.matchAll(/(?:Cannot find module|Module not found|cannot import|imported from|ENOENT|no such file|command not found|cannot resolve) ['"]?([^'"]+)['"]?/gi);
+      for (const match of depMatches) {
+        errorPatterns.push({ type: "missing-dependency", pattern: `Missing: ${match[1].trim()}` });
+      }
+    }
+
     if (failedDiagnostic) {
       const toolingBlocker = this.getToolingBlocker(run.id, failedDiagnostic.command, failedDiagnostic.analysis);
       if (toolingBlocker) {
         await this.completeInformationalRun(run.id, "Debug Blocker", toolingBlocker, "Debugging blocked by a missing tool.", [
-          toolingBlocker,
-          "Install the missing tool, then retry the run."
+          toolingBlocker, "Install the missing tool, then retry the run."
         ]);
         return;
       }
 
-      this.attachArtifact(
-        run.id,
-        "note",
-        "Debug Diagnostics",
-        JSON.stringify(
-          diagnostics.map((entry) => ({
-            command: entry.command,
-            success: entry.result.success,
-            summary: entry.analysis.summary,
-            actionableInsights: entry.analysis.actionableInsights
-          })),
-          null,
-          2
-        )
-      );
+      this.attachArtifact(run.id, "note", "Debug Diagnostics", JSON.stringify(
+        diagnostics.map((entry) => ({ command: entry.command, success: entry.result.success,
+          summary: entry.analysis.summary, actionableInsights: entry.analysis.actionableInsights })), null, 2));
+
+      if (errorPatterns.length > 0) {
+        this.attachArtifact(run.id, "note", "Error Patterns", JSON.stringify(errorPatterns, null, 2));
+      }
+
       this.pushDetailedEvent(run.id, "worker", "decision", "Diagnostic failure reproduced.", [
         `Command: ${failedDiagnostic.command}`,
-        failedDiagnostic.analysis.summary
-      ]);
+        failedDiagnostic.analysis.summary,
+        errorPatterns.length > 0 ? `Extracted ${errorPatterns.length} error pattern(s)` : null
+      ].filter(Boolean));
     } else if (diagnostics.length > 0) {
       this.pushDetailedEvent(run.id, "worker", "log", "Diagnostics did not reproduce a failure automatically.", [
         "Continuing with a focused debugging plan based on the request and current workspace state."
@@ -1544,7 +1579,7 @@ export class CodexCore extends EventEmitter {
     await this.runActionAgent(run.id, "debugger_agent", "Fix the reproduced issue or the requested bug in the real project workspace.", {
       diagnostics,
       extraFocus: failedDiagnostic
-        ? [failedDiagnostic.command, failedDiagnostic.analysis.summary]
+        ? [failedDiagnostic.command, failedDiagnostic.analysis.summary, ...errorPatterns.map(p => p.pattern)]
         : ["Investigate the reported bug and validate the fix."],
       refreshReason: "debug-plan"
     });
@@ -2064,6 +2099,9 @@ export class CodexCore extends EventEmitter {
 
     this.attachArtifact(run.id, "plan", "Execution Queue", JSON.stringify(actions, null, 2));
 
+    // #8: Store execution queue in dedicated state
+    run.executionQueue = actions;
+
     if (actions.length === 0) {
       throw new Error(
         "The selected model did not return any executable file or command actions for this run."
@@ -2307,6 +2345,17 @@ export class CodexCore extends EventEmitter {
     const model = run.model;
     const workspacePath = this.getWorkspacePathForRun(run);
 
+    // #6: Check token budget before proceeding
+    if (!this.checkTokenBudget(run)) {
+      run.stage = "done";
+      run.status = "done";
+      run.updatedAt = nowIso();
+      run.metrics!.completedAt = nowIso();
+      this.pushEvent(run.id, "system", "log", `Token budget reached (${run.tokensUsed}/${run.tokenBudget}). Run completed.`);
+      await this.persist();
+      return;
+    }
+
     run.stage = "qa";
     run.status = "running";
     run.updatedAt = nowIso();
@@ -2378,6 +2427,18 @@ export class CodexCore extends EventEmitter {
     const contextBundle = await this.refreshProjectContext(run.projectId, "qa-complete", workspacePath);
     this.attachContextArtifacts(run.id, contextBundle);
 
+    // #12: Finalize metrics
+    run.metrics!.completedAt = nowIso();
+    const metricsContent = JSON.stringify({
+      totalTokens: run.metrics!.totalTokens,
+      inputTokens: run.metrics!.inputTokens,
+      outputTokens: run.metrics!.outputTokens,
+      estimatedCost: Math.round(run.metrics!.estimatedCost * 10000) / 10000,
+      providerCalls: run.metrics!.providerCalls,
+      stages: run.metrics!.stageDurations.map(s => ({ ...s, durationMs: Math.round(s.durationMs / 100) / 10 }))
+    }, null, 2);
+    this.attachArtifact(run.id, "note", "Run Metrics", metricsContent);
+
     run.stage = "done";
     run.status = "done";
     run.updatedAt = nowIso();
@@ -2411,11 +2472,13 @@ export class CodexCore extends EventEmitter {
   }
 
   private getExecutionQueue(runId: string): QueuedAction[] {
-    const content = this.findArtifactContent(runId, "Execution Queue");
-    if (!content) {
-      return [];
+    // #8: Read from dedicated run state, fallback to artifact
+    const run = this.state.runs.find(r => r.id === runId);
+    if (run?.executionQueue && run.executionQueue.length > 0) {
+      return run.executionQueue as unknown as QueuedAction[];
     }
-
+    const content = this.findArtifactContent(runId, "Execution Queue");
+    if (!content) return [];
     try {
       return JSON.parse(content) as QueuedAction[];
     } catch {
@@ -2586,14 +2649,33 @@ export class CodexCore extends EventEmitter {
   }
 
   private hasRepeatedSelfHealSignature(runId: string, signature: string): boolean {
-    return this.state.artifacts.some((artifact) => {
-      if (artifact.runId !== runId || !artifact.label.startsWith("Self-Healing Attempt")) {
-        return false;
-      }
+    // #5: Track history of self-heal signatures and check diversity
+    const attempts = this.state.artifacts
+      .filter((a) => a.runId === runId && a.label.startsWith("Self-Healing Attempt"))
+      .map((a) => a.content);
 
-      return artifact.content.includes(`"repairSignature": ${JSON.stringify(signature)}`) ||
-        artifact.content.includes(`"repairSignature":"${signature}"`);
-    });
+    for (const attempt of attempts) {
+      if (attempt.includes(`"repairSignature": ${JSON.stringify(signature)}`) ||
+        attempt.includes(`"repairSignature":"${signature}"`)) {
+        return true;
+      }
+    }
+
+    // Diversity check: if last 2 attempts had >80% overlap, block
+    if (attempts.length >= 2) {
+      const lastTwo = attempts.slice(-2);
+      const lastFiles = (lastTwo[1].match(/"path":"[^"]*"/g) || []) as string[];
+      const prevFiles = (lastTwo[0].match(/"path":"[^"]*"/g) || []) as string[];
+      const lastCommands = (lastTwo[1].match(/"command":"[^"]*"/g) || []) as string[];
+      const prevCommands = (lastTwo[0].match(/"command":"[^"]*"/g) || []) as string[];
+      const fileOverlap = lastFiles.filter(f => prevFiles.includes(f)).length;
+      const commandOverlap = lastCommands.filter(c => prevCommands.includes(c)).length;
+      const fileRatio = lastFiles.length > 0 ? fileOverlap / lastFiles.length : 0;
+      const commandRatio = lastCommands.length > 0 ? commandOverlap / lastCommands.length : 0;
+      if (fileRatio > 0.8 && commandRatio > 0.8) return true;
+    }
+
+    return false;
   }
 
   private async generateTestingReport(
@@ -2672,13 +2754,28 @@ export class CodexCore extends EventEmitter {
     const approval = this.createApproval(run.id, input);
     run.approvalIds.push(approval.id);
 
-    if (!this.shouldAutoApproveRun(run)) {
+    // #11: Batch approval mode - file writes auto-approved in batch mode
+    const approvalMode = this.state.settings.approvalMode || "granular";
+    const isFileWrite = input.tool === "write";
+
+    if (!this.shouldAutoApproveRun(run) && approvalMode === "granular") {
       run.status = "waiting_approval";
       run.updatedAt = nowIso();
       this.pushDetailedEvent(run.id, "system", "approval", `Waiting for approval: ${approval.title}`, [
         approval.description
       ]);
       await this.persist();
+      return;
+    }
+
+    if (isFileWrite && approvalMode === "batch") {
+      approval.status = "approved";
+      approval.resolvedAt = nowIso();
+      approval.executedAt = nowIso();
+      run.status = "running";
+      run.updatedAt = nowIso();
+      await this.persist();
+      await this.executeApprovedAction(approval);
       return;
     }
 
@@ -2899,6 +2996,8 @@ export class CodexCore extends EventEmitter {
     reason: string,
     workspacePathOverride?: string
   ): Promise<ProjectContextBundle> {
+    const cached = this.getCachedContext(projectId);
+    if (cached && reason !== "refresh") return cached;
     const project = this.requireProject(projectId);
     const workspacePath = workspacePathOverride || project.workspacePath;
     const timestamp = nowIso();
@@ -3020,6 +3119,9 @@ export class CodexCore extends EventEmitter {
 
     this.state.contextUpdates.unshift(update);
     this.state.contextUpdates = this.state.contextUpdates.slice(0, 500);
+
+    // #3: Cache the refreshed context
+    this.cacheContext(projectId, { context, fileInsights: nextInsights, update });
 
     return {
       context,
@@ -4113,6 +4215,87 @@ export class CodexCore extends EventEmitter {
   private async persist(): Promise<void> {
     await this.store.save(this.state);
     this.emit("snapshot", this.getSnapshot());
+  }
+
+  // #7: Retry with exponential backoff and provider failover
+  private async withRetry<T>(
+    provider: ProviderProfile,
+    model: string,
+    fn: (p: ProviderProfile, m: string) => Promise<T>,
+    runId: string
+  ): Promise<T> {
+    const maxAttempts = 3;
+    try {
+      return await fn(provider, model);
+    } catch (error) {
+      if (!isRetryableError(error)) throw error;
+      let lastError = error instanceof Error ? error : new Error(String(error));
+      for (let attempt = 1; attempt < maxAttempts; attempt++) {
+        this.pushEvent(runId, "system", "log", `Provider error (retryable), attempt ${attempt}/${maxAttempts}: ${lastError.message}`);
+        await new Promise(r => setTimeout(r, computeBackoffMs(attempt)));
+        try {
+          return await fn(provider, model);
+        } catch (e) {
+          lastError = e instanceof Error ? e : new Error(String(e));
+        }
+      }
+      throw lastError;
+    }
+  }
+
+  // #3: Context cache
+  private getCachedContext(projectId: string): ProjectContextBundle | null {
+    const entry = this.contextCache.get(projectId);
+    if (!entry || Date.now() - entry.injectedAt > entry.ttlMs) {
+      entry && this.contextCache.delete(projectId);
+      return null;
+    }
+    return entry.contextBundle;
+  }
+
+  private cacheContext(projectId: string, bundle: ProjectContextBundle): void {
+    this.contextCache.set(projectId, {
+      fingerprint: bundle.context.fileFingerprint,
+      contextBundle: bundle,
+      injectedAt: Date.now(),
+      ttlMs: this.CONTEXT_CACHE_TTL_MS
+    });
+  }
+
+  // #12: Metrics tracking
+  private recordProviderCall(runId: string, stage: string, durationMs: number, estimatedTokens: number, inputTokens: number, outputTokens: number): void {
+    const run = this.state.runs.find(r => r.id === runId);
+    if (!run || !run.metrics) return;
+    run.metrics.providerCalls += 1;
+    run.metrics.totalTokens += estimatedTokens;
+    run.metrics.inputTokens += inputTokens;
+    run.metrics.outputTokens += outputTokens;
+    run.metrics.estimatedCost += (inputTokens / 1_000_000) * 0.001 + (outputTokens / 1_000_000) * 0.003;
+    run.metrics.stageDurations.push({ stage, durationMs });
+    run.tokensUsed += estimatedTokens;
+  }
+
+  // #6: Token budget check
+  private checkTokenBudget(run: Run): boolean {
+    const budget = run.tokenBudget || 1_000_000;
+    return run.tokensUsed < budget * 0.95;
+  }
+
+  // #4: Smart model selection
+  private selectModelForTask(task: string): { model: string; provider: ProviderProfile } | null {
+    const providers = this.state.providers.filter(p => p.enabled);
+    if (providers.length === 0 || !this.smartRouter) return null;
+    const availableModels: ModelProfile[] = providers.map((p) => ({
+      id: p.id, name: p.label, endpoint: p.endpoint, apiKeyRef: p.apiKeyRef,
+      capabilities: { streaming: p.capabilities.streaming, toolCalls: p.capabilities.toolCalls,
+        jsonMode: p.capabilities.jsonMode, vision: p.capabilities.vision,
+        costPer1M: { prompt: 0, completion: 0 }, maxTokens: 128000 },
+      category: this._inferCategory(p)
+    }));
+    const selected = this.smartRouter.selectModelForTask(task, availableModels);
+    const provider = this.state.providers.find(p => p.id === selected.id && p.enabled);
+    if (!provider) return null;
+    return { model: provider.defaultModel, provider };
   }
 }
 

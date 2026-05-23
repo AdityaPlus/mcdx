@@ -171,30 +171,108 @@ export class AgentRouter {
     context: { workspacePath: string };
   }): Promise<ToolCallResult[]> {
     const { toolCalls, tools, context } = params;
-    const results: ToolCallResult[] = [];
 
-    for (const call of toolCalls) {
+    if (toolCalls.length === 0) return [];
+    if (toolCalls.length === 1) {
+      const call = toolCalls[0];
       try {
         const args = JSON.parse(call.arguments) || {};
         const execution = await tools.execute(call.name, args);
-        results.push({
-          tool_call_id: call.id,
-          tool: call.name,
-          content: execution.content,
-          isError: execution.isError
-        });
+        return [{
+          tool_call_id: call.id, tool: call.name,
+          content: execution.content, isError: execution.isError
+        }];
       } catch (error) {
         const message = error instanceof Error ? error.message : "Unknown error";
-        results.push({
-          tool_call_id: call.id,
-          tool: call.name,
-          content: `Tool execution error: ${message}`,
-          isError: true
-        });
+        return [{
+          tool_call_id: call.id, tool: call.name,
+          content: `Tool execution error: ${message}`, isError: true
+        }];
       }
     }
 
-    return results;
+    // #2: Parallelize independent tool calls
+    const groups = this._groupToolCallsByDependency(toolCalls);
+    const allResults: ToolCallResult[] = [];
+
+    for (const group of groups) {
+      const batchPromises = group.map(async (call) => {
+        try {
+          const args = JSON.parse(call.arguments) || {};
+          const execution = await tools.execute(call.name, args);
+          return {
+            tool_call_id: call.id, tool: call.name,
+            content: execution.content, isError: execution.isError
+          } as ToolCallResult;
+        } catch (error) {
+          const message = error instanceof Error ? error.message : "Unknown error";
+          return {
+            tool_call_id: call.id, tool: call.name,
+            content: `Tool execution error: ${message}`, isError: true
+          } as ToolCallResult;
+        }
+      });
+      const batchResults = await Promise.all(batchPromises);
+      allResults.push(...batchResults);
+    }
+
+    allResults.sort((a, b) => {
+      const aOrder = toolCalls.findIndex(c => c.id === a.tool_call_id);
+      const bOrder = toolCalls.findIndex(c => c.id === b.tool_call_id);
+      return aOrder - bOrder;
+    });
+
+    return allResults;
+  }
+
+  private _groupToolCallsByDependency(calls: ToolCallRequest[]): ToolCallRequest[][] {
+    const groups: ToolCallRequest[][] = [];
+    const executed = new Set<string>();
+    const remaining = new Set(calls.map(c => c.id));
+    while (remaining.size > 0) {
+      const group: ToolCallRequest[] = [];
+      for (const call of calls) {
+        if (!remaining.has(call.id)) continue;
+        const args = JSON.parse(call.arguments) || {};
+        const deps = this._extractFileDeps(call.name, args) || [];
+        const depsMet = deps.every(dep => this._isDepSatisfied(dep, executed, calls));
+        if (depsMet) group.push(call);
+      }
+      if (group.length === 0) {
+        const unresolvable = Array.from(remaining).map(id => calls.find(c => c.id === id)!).filter(Boolean);
+        groups.push(unresolvable);
+        unresolvable.forEach(c => remaining.delete(c.id));
+      } else {
+        groups.push(group);
+        group.forEach(c => remaining.delete(c.id));
+      }
+    }
+    return groups;
+  }
+
+  private _extractFileDeps(toolName: string, args: Record<string, unknown>): string[] | null {
+    if (toolName === "read_file" && args.path) return [String(args.path)];
+    if (toolName === "patch_file" && args.path) return [String(args.path)];
+    if (toolName === "write_file" || toolName === "delete_file") return null;
+    if (toolName === "execute_command" && args.command) {
+      const cmd = String(args.command);
+      const matches = cmd.match(/(?:--(?:input|file|config|manifest|json|tsconfig|lock))\s*[=:]\s*["']?([^"'\s]+)/g);
+      if (matches) return matches.map(m => m.split(/[=:]\s*/).pop()?.replace(/['"]/g, "").trim()).filter(Boolean) as string[];
+    }
+    return null;
+  }
+
+  private _isDepSatisfied(dep: string, executed: Set<string>, calls: ToolCallRequest[]): boolean {
+    if (executed.has(dep)) return true;
+    for (const call of calls) {
+      if (!executed.has(call.id)) {
+        const args = JSON.parse(call.arguments) || {};
+        if (call.name === "write_file" || call.name === "patch_file" || call.name === "delete_file") {
+          if (args.path && String(args.path) === dep) return false;
+        }
+      }
+    }
+    return true;
   }
 
   async runMultiTurn(params: {

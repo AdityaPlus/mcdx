@@ -10,18 +10,42 @@ const STOP_WORDS = new Set([
   "not", "but", "can", "been", "have", "has", "had", "are", "was", "were"
 ]);
 
-export interface KnowledgeQuery {
-  goal: string;
-  workspacePath: string;
-  projectId: string;
-  topK?: number;
-  workspaceFiles?: string[];
-}
+const DEV_SYNONYM_GROUPS: Record<string, string[]> = {
+  "auth": ["authentication", "login", "signin", "signin", "sign-in", "password", "credentials", "token", "jwt", "oauth"],
+  "deploy": ["deployment", "deploy", "push", "release", "publish", "rollout", "ship"],
+  "route": ["routing", "router", "endpoint", "api", "handler", "middleware"],
+  "component": ["components", "widget", "module", "component", "ui", "view"],
+  "test": ["tests", "testing", "spec", "specs", "specification", "validation", "qa"],
+  "config": ["configuration", "settings", "options", "env", "environment", "enviorment"],
+  "database": ["db", "database", "sql", "nosql", "mongo", "postgres", "mysql", "sqlite", "redis"],
+  "state": ["state", "store", "reducer", "context", "global", "local", "reactive"],
+  "error": ["error", "exception", "crash", "fail", "bug", "issue", "error", "stack"],
+  "style": ["style", "css", "theme", "design", "ui", "look", "appearance"],
+  "format": ["format", "formatter", "pretty", "beautify", "lint", "prettier"],
+  "build": ["build", "bundle", "compile", "webpack", "vite", "rollup", "tsc"],
+  "server": ["server", "backend", "api", "rest", "graphql", "express", "fastify", "http"],
+  "client": ["client", "frontend", "ui", "browser", "app", "react", "vue", "svelte"],
+  "docker": ["docker", "container", "compose", "image", "kubernetes", "k8s", "helm"],
+};
 
-export interface KnowledgeResult {
-  entries: HistoricalKnowledgeEntry[];
-  memories: ThreadMemory[];
-  relevanceScore: number;
+const DEV_SYNONYM_MAP: Map<string, string> = (() => {
+  const map = new Map<string, string>();
+  for (const [canonical, variants] of Object.entries(DEV_SYNONYM_GROUPS)) {
+    for (const variant of variants) {
+      map.set(variant.toLowerCase(), canonical.toLowerCase());
+    }
+  }
+  return map;
+})();
+
+function getSynonyms(term: string): string[] {
+  const lower = term.toLowerCase();
+  const canonical = DEV_SYNONYM_MAP.get(lower);
+  if (canonical) {
+    const group = DEV_SYNONYM_GROUPS[canonical];
+    return group ? group.filter(s => s !== canonical) : [];
+  }
+  return [];
 }
 
 function extractTerms(text: string): string[] {
@@ -37,6 +61,42 @@ function scoreOverlap(terms: string[], haystack: string): number {
   if (terms.length === 0) return 0;
   const lower = haystack.toLowerCase();
   return terms.reduce((score, term) => score + (lower.includes(term) ? 1 : 0), 0);
+}
+
+function scoreTermWithSynonyms(term: string, haystack: string): number {
+  const lower = haystack.toLowerCase();
+  const hasDirect = lower.includes(term);
+
+  const synonyms = getSynonyms(term);
+  let synonymScore = 0;
+  for (const syn of synonyms) {
+    if (lower.includes(syn)) {
+      synonymScore += 0.8;
+    }
+  }
+
+  if (hasDirect) return 1 + synonymScore * 0.3;
+  if (synonymScore > 0) return synonymScore;
+  return 0;
+}
+
+function temporalDecay(updatedAt: string, now: number): number {
+  const daysSince = (now - new Date(updatedAt).getTime()) / (1000 * 60 * 60 * 24);
+  return 1 / Math.pow(1 + daysSince, 0.3);
+}
+
+export interface KnowledgeQuery {
+  goal: string;
+  workspacePath: string;
+  projectId: string;
+  topK?: number;
+  workspaceFiles?: string[];
+}
+
+export interface KnowledgeResult {
+  entries: HistoricalKnowledgeEntry[];
+  memories: ThreadMemory[];
+  relevanceScore: number;
 }
 
 export class KnowledgeStore {
@@ -102,7 +162,7 @@ export class KnowledgeStore {
       const existing = this.memories[existingIndex];
       const merged: ThreadMemory = {
         ...existing,
-   recentGoals: [...new Set([...entry.recentGoals, ...existing.recentGoals])].slice(0, 20),
+        recentGoals: [...new Set([...entry.recentGoals, ...existing.recentGoals])].slice(0, 20),
         intentHistory: [...new Set([...entry.intentHistory, ...existing.intentHistory])].slice(0, 50),
         updatedAt: now
       };
@@ -121,19 +181,21 @@ export class KnowledgeStore {
     return this.memories.find((m) => m.threadId === entry.threadId && m.projectId === entry.projectId) || this.memories[0];
   }
 
-async queryKnowledge(query: KnowledgeQuery): Promise<KnowledgeResult> {
+  async queryKnowledge(query: KnowledgeQuery): Promise<KnowledgeResult> {
     const queryTerms = extractTerms(query.goal);
     const workspaceFiles = query.workspaceFiles || [];
+    const now = Date.now();
 
-  const scored = this.knowledge
+    const scored = this.knowledge
       .filter((entry) => entry.projectId === query.projectId)
       .map((entry) => {
-        const goalScore = scoreOverlap(queryTerms, entry.goal);
-        const summaryScore = scoreOverlap(queryTerms, entry.summary);
-        const triggerScore = scoreOverlap(queryTerms, entry.triggers.join(" "));
-        const patternScore = scoreOverlap(queryTerms, entry.solutionPatterns.join(" "));
+        const goalScore = queryTerms.reduce((score, term) => score + scoreTermWithSynonyms(term, entry.goal), 0);
+        const summaryScore = queryTerms.reduce((score, term) => score + scoreTermWithSynonyms(term, entry.summary), 0);
+        const triggerScore = queryTerms.reduce((score, term) => score + scoreTermWithSynonyms(term, entry.triggers.join(" ")), 0);
+        const patternScore = queryTerms.reduce((score, term) => score + scoreTermWithSynonyms(term, entry.solutionPatterns.join(" ")), 0);
         const fileScore = entry.changedFiles.some((f) => workspaceFiles.includes(f)) ? 10 : 0;
-        const totalScore = goalScore + summaryScore + triggerScore + patternScore + fileScore;
+        const recencyScore = temporalDecay(entry.updatedAt, now);
+        const totalScore = (goalScore * 1.5 + summaryScore + triggerScore * 1.2 + patternScore + fileScore) * recencyScore;
         return { entry, score: totalScore };
       })
       .filter((r) => r.score > 0)
@@ -145,12 +207,12 @@ async queryKnowledge(query: KnowledgeQuery): Promise<KnowledgeResult> {
     const relevantMemories = this.memories
       .filter((m) => m.projectId === query.projectId)
       .filter((m) => {
-        const goalScore = scoreOverlap(queryTerms, m.recentGoals.join(" "));
+        const goalScore = queryTerms.reduce((score, term) => score + scoreTermWithSynonyms(term, m.recentGoals.join(" ")), 0);
         return goalScore > 0;
       })
       .sort((a, b) => {
-        const scoreA = scoreOverlap(queryTerms, a.recentGoals.join(" "));
-        const scoreB = scoreOverlap(queryTerms, b.recentGoals.join(" "));
+        const scoreA = queryTerms.reduce((s, term) => s + scoreTermWithSynonyms(term, a.recentGoals.join(" ")), 0);
+        const scoreB = queryTerms.reduce((s, term) => s + scoreTermWithSynonyms(term, b.recentGoals.join(" ")), 0);
         return scoreB - scoreA;
       })
       .slice(0, 3);
@@ -163,7 +225,7 @@ async queryKnowledge(query: KnowledgeQuery): Promise<KnowledgeResult> {
   }
 
   async storeRunSummary(summary: Omit<RunSummaryRecord, "id" | "createdAt" | "updatedAt">, projectId: string): Promise<void> {
-  const entry: HistoricalKnowledgeEntry = {
+    const entry: HistoricalKnowledgeEntry = {
       id: `knowledge_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`,
       projectId,
       sourceRunId: summary.runId,
@@ -180,7 +242,7 @@ async queryKnowledge(query: KnowledgeQuery): Promise<KnowledgeResult> {
     await this.storeKnowledge(entry);
   }
 
- private async _getWorkspaceFiles(_workspacePath: string): Promise<string[]> {
+  private async _getWorkspaceFiles(_workspacePath: string): Promise<string[]> {
     return [];
   }
 
@@ -192,12 +254,12 @@ async queryKnowledge(query: KnowledgeQuery): Promise<KnowledgeResult> {
     return memory.recentGoals.slice(-limit);
   }
 
- async getRelatedPatterns(goal: string, projectId: string): Promise<string[]> {
+  async getRelatedPatterns(goal: string, projectId: string): Promise<string[]> {
     const queryTerms = extractTerms(goal);
     const results = this.knowledge
       .filter((e) => e.projectId === projectId)
       .map((e) => {
-        const score = scoreOverlap(queryTerms, e.goal + " " + e.summary);
+        const score = queryTerms.reduce((s, t) => s + scoreTermWithSynonyms(t, e.goal + " " + e.summary), 0);
         return { patterns: e.solutionPatterns, score };
       })
       .filter((r) => r.score > 0)

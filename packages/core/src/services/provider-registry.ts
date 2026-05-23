@@ -1262,3 +1262,36 @@ class ProviderHttpError extends Error {
     super(message);
   }
 }
+
+// --- Retry with exponential backoff and provider failover (#7) ---
+export class ProviderRetryableError extends Error {
+  readonly attempt: number;
+  readonly nextRetryMs: number;
+  constructor(message: string, attempt: number, nextRetryMs: number) {
+    super(message);
+    this.name = "ProviderRetryableError";
+    this.attempt = attempt;
+    this.nextRetryMs = nextRetryMs;
+  }
+}
+
+export function isRetryableError(error: unknown): boolean {
+  if (error instanceof ProviderHttpError) {
+    return [408, 429, 500, 502, 503, 504].includes(error.status);
+  }
+  if (error instanceof Error) {
+    if (error.message.includes("timeout") || error.message.includes("ETIMEDOUT") || error.message.includes("ECONNRESET") || error.message.includes("ECONNREFUSED")) {
+      return true;
+    }
+    if (error.message.includes("abort") || error.message.includes("canceled")) {
+      return false;
+    }
+  }
+  return false;
+}
+
+export function computeBackoffMs(attempt: number, baseMs = 1000): number {
+  const exponential = baseMs * Math.pow(2, attempt);
+  const jitter = Math.random() * Math.min(exponential, 1000);
+  return Math.round(exponential + jitter);
+}
