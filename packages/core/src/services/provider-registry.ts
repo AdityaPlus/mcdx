@@ -173,6 +173,64 @@ export class ProviderRegistry {
     );
   }
 
+  async generateJsonWithVision<T>(
+    provider: ProviderProfile,
+    model: string,
+    systemPrompt: string,
+    messages: Array<{ role: "user" | "assistant"; parts: Array<{ type: "text" | "image"; data?: string; text?: string }> }>
+  ): Promise<T> {
+    const attempts: Array<{ systemPrompt: string; messages: typeof messages }> = [
+      { systemPrompt, messages },
+      { systemPrompt: `${systemPrompt}\nReturn valid JSON only. Do not include markdown fences.`, messages }
+    ];
+
+    const failures: string[] = [];
+
+    for (const attempt of attempts) {
+      try {
+        const content = await this.requestChatContentWithVision(provider, model, attempt.systemPrompt, attempt.messages, {
+          responseFormat: "json_object" as const,
+          temperature: 0.2
+        });
+        return parseJsonPayload<T>(content);
+      } catch (error) {
+        failures.push(error instanceof Error ? error.message : "Unknown JSON generation error.");
+      }
+    }
+
+    throw new Error(failures[failures.length - 1] ?? "Provider returned unusable JSON content.");
+  }
+
+  async generateTextWithVision(
+    provider: ProviderProfile,
+    model: string,
+    systemPrompt: string,
+    messages: Array<{ role: "user" | "assistant"; parts: Array<{ type: "text" | "image"; data?: string; text?: string }> }>
+  ): Promise<string> {
+    const attempts = [
+      systemPrompt,
+      `${systemPrompt}\nReturn only the requested plain text. Do not include markdown fences or commentary.`
+    ];
+
+    const failures: string[] = [];
+
+    for (const attempt of attempts) {
+      try {
+        const content = await this.requestChatContentWithVision(provider, model, attempt, messages, {
+          temperature: 0.2
+        });
+        const normalized = stripCodeFences(content).trimEnd();
+        if (normalized) {
+          return normalized;
+        }
+      } catch (error) {
+        failures.push(error instanceof Error ? error.message : "Unknown text generation error.");
+      }
+    }
+
+    throw new Error(failures[failures.length - 1] ?? "Provider returned empty text content.");
+  }
+
   async generateText(
     provider: ProviderProfile,
     model: string,
@@ -330,6 +388,122 @@ export class ProviderRegistry {
     }
 
     return headers;
+  }
+
+  private async requestChatContentWithVision(
+    provider: ProviderProfile,
+    model: string,
+    systemPrompt: string,
+    messages: Array<{ role: "user" | "assistant"; parts: Array<{ type: "text" | "image"; data?: string; text?: string }> }>,
+    options: ChatRequestOptions
+  ): Promise<string> {
+    if (provider.capabilities.streaming) {
+      try {
+        return await this.requestWithVisionOnce(provider, model, systemPrompt, messages, options, true);
+      } catch (error) {
+        if (!isLikelyUnsupportedStreamingError(error)) {
+          throw error;
+        }
+      }
+    }
+    return this.requestWithVisionOnce(provider, model, systemPrompt, messages, options, false);
+  }
+
+  private async requestWithVisionOnce(
+    provider: ProviderProfile,
+    model: string,
+    systemPrompt: string,
+    messages: Array<{ role: "user" | "assistant"; parts: Array<{ type: "text" | "image"; data?: string; text?: string }> }>,
+    options: ChatRequestOptions,
+    stream: boolean
+  ): Promise<string> {
+    const url = new URL("chat/completions", ensureTrailingSlash(provider.endpoint));
+    const body: Record<string, unknown> = {
+      model,
+      temperature: options.temperature ?? 0.2,
+      messages: [
+        {
+          role: "system",
+          content: systemPrompt
+        },
+        {
+          role: "user",
+          content: messages.flatMap((m) => {
+            const textPart = m.parts.find(p => p.type === "text");
+            const imageParts = m.parts.filter(p => p.type === "image").map(p => ({
+              type: "image_url" as const,
+              image_url: {
+                url: `data:${provider.kind === "anthropic" ? "" : p.data?.startsWith("data:") ? p.data : `data:image/${mimeTypeFromData(p.data || "png")};base64,${p.data}`}`,
+                detail: "high"
+              }
+            }));
+            return textPart ? [{ type: "text" as const, text: textPart.text || "" }, ...imageParts] : imageParts;
+          })
+        }
+      ]
+    };
+
+    if (options.responseFormat) {
+      body.response_format = { type: options.responseFormat };
+    }
+
+    if (stream) {
+      body.stream = true;
+    }
+
+    const headers = this.buildHeaders(provider);
+    headers.set("Content-Type", "application/json");
+    headers.set("Accept", stream ? "text/event-stream, application/json" : "application/json");
+
+    const allText = messages.map(m => m.parts.filter(p => p.type === "text").map(p => p.text).join("")).join("\n\n");
+    const activity = describeProviderActivity(systemPrompt, allText);
+    const streamHandler = stream ? this.streamHandlers.getStore() : undefined;
+    const streamParser = streamHandler
+      ? createSseContentParser((content) => {
+        streamHandler({ type: "chunk", provider, model, activity, contentLength: content.length });
+      })
+      : undefined;
+    let shouldParseStream = false;
+    let response: ProviderHttpResponse;
+
+    streamHandler?.({ type: "start", provider, model, activity });
+
+    try {
+      response = await requestProvider(url, {
+        method: "POST",
+        headers,
+        body: JSON.stringify(body),
+        timeoutMs: getConfiguredTimeoutMs(CHAT_IDLE_TIMEOUT_ENV, DEFAULT_CHAT_IDLE_TIMEOUT_MS),
+        onChunk: streamParser
+          ? (chunk, context) => {
+            if (!isSuccessfulStatus(context.status)) {
+              return;
+            }
+            shouldParseStream ||= isEventStreamChunk(context.headers, chunk);
+            if (shouldParseStream) {
+              streamParser.push(chunk);
+            }
+          }
+          : undefined
+      });
+    } finally {
+      streamParser?.flush();
+      streamHandler?.({ type: "end", provider, model, activity });
+    }
+
+    if (!isSuccessfulStatus(response.status)) {
+      throw new ProviderHttpError(response.status, buildResponseError(response));
+    }
+
+    const content = isEventStreamResponse(response)
+      ? extractStreamedChoiceContent(response.body)
+      : extractChoiceContent(parseProviderJson(response.body));
+
+    if (!content.trim()) {
+      throw new Error("Provider returned an empty response.");
+    }
+
+    return content;
   }
 
   async generateWithTools(
@@ -940,6 +1114,12 @@ function extractModelIds(payload: unknown): string[] {
     .filter(Boolean);
 
   return Array.from(new Set(modelIds)).sort((left, right) => left.localeCompare(right));
+}
+
+function mimeTypeFromData(data: string): string {
+  const matches = data.match(/^data:([a-zA-Z0-9]+\/[a-zA-Z0-9+.|-]+);base64,/);
+  if (matches && matches[1]) return matches[1];
+  return "application/octet-stream";
 }
 
 function stripCodeFences(content: string): string {

@@ -570,6 +570,22 @@ export class CodexCore extends EventEmitter {
     this.ensureExecutionTrace(run);
     this.updateThreadMemory(run);
 
+    if (input.files && input.files.length > 0) {
+      for (const file of input.files) {
+        const artifactId = createId("artifact");
+        const artifact: Artifact = {
+          id: artifactId,
+          runId: run.id,
+          kind: file.kind === "image" ? "note" : "log",
+          label: file.name,
+          content: JSON.stringify({ mimeType: file.mimeType, size: file.size, kind: file.kind }),
+          createdAt: timestamp
+        };
+        this.state.artifacts.unshift(artifact);
+        run.artifactIds.push(artifactId);
+      }
+    }
+
     // this.pushDetailedEvent(run.id, "user", "goal", "New request received.", [
     //   `Goal: ${run.goal}`,
     //   `Mode: ${run.mode}`,
@@ -581,7 +597,7 @@ export class CodexCore extends EventEmitter {
     // void this.startRun(run.id);
     void this.providers.withStreamHandler(
       this.createProviderStreamReporter(run.id),
-      () => this.startPmRun(run.id)
+      () => this.startPmRun(run.id, input.files)
     );
     return this.requireRun(run.id);
   }
@@ -961,7 +977,7 @@ export class CodexCore extends EventEmitter {
     return dirty;
   }
 
-  private async startPmRun(runId: string): Promise<void> {
+  private async startPmRun(runId: string, files?: import("@mcodex/shared").FileInput[]): Promise<void> {
     const run = this.requireRun(runId);
     const project = this.requireProject(run.projectId);
     const provider = run.providerId ? this.requireProvider(run.providerId) : undefined;
@@ -982,15 +998,40 @@ export class CodexCore extends EventEmitter {
       this.attachContextArtifacts(run.id, contextBundle);
       const contextInjection = this.buildContextInjection(run, contextBundle);
 
-      const rawIntent = await this.providers.generateJson<UserIntentPayload>(
-        provider,
-        model,
-        INPUT_INTENT_REVIEW_PROMPT,
-        JSON.stringify({
-          goal: run.goal,
-          context: JSON.parse(contextInjection)
-        })
-      );
+      let rawIntent: UserIntentPayload;
+
+      const hasVisionFiles = files?.some(f => f.kind === "image" && f.data) ?? false;
+
+      if (hasVisionFiles && provider.capabilities.vision) {
+        const imageParts = files!
+          .filter(f => f.kind === "image" && f.data)
+          .map(f => ({ type: "image" as const, data: f.data }));
+        const textParts = files!.filter(f => f.kind !== "image").map(f => ({ type: "text" as const, text: `[Attached file: ${f.name} (${f.mimeType}, ${f.size} bytes)]` }));
+
+        const intentMessages: Array<{ role: "user" | "assistant"; parts: Array<{ type: "text" | "image"; data?: string; text?: string }> }> = [
+          {
+            role: "user",
+            parts: [...textParts, ...imageParts, { type: "text" as const, text: `Goal: ${run.goal}\nContext: ${contextInjection}` }]
+          }
+        ];
+
+        rawIntent = await this.providers.generateJsonWithVision<UserIntentPayload>(
+          provider,
+          model,
+          INPUT_INTENT_REVIEW_PROMPT,
+          intentMessages
+        );
+      } else {
+        rawIntent = await this.providers.generateJson<UserIntentPayload>(
+          provider,
+          model,
+          INPUT_INTENT_REVIEW_PROMPT,
+          JSON.stringify({
+            goal: run.goal,
+            context: JSON.parse(contextInjection)
+          })
+        );
+      }
 
       const allowedAgents = new Set([
         "coder_agent",

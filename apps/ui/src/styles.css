@@ -1736,3 +1736,45 @@ svg {
   padding: 0.62rem 0.75rem;
   max-width: min(100%, 520px);
 }
+
+.attachment-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 8px;
+  border: 1px solid var(--line);
+  border-radius: 0.6rem;
+  background: rgba(255, 255, 255, 0.05);
+  font-size: 0.75rem;
+  color: var(--muted);
+  animation: fadeUp 150ms ease both;
+}
+
+.attachment-chip:hover {
+  border-color: var(--line-strong);
+  background: rgba(255, 255, 255, 0.08);
+}
+
+.attachment-name {
+  max-width: 120px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.attachment-btn {
+  color: var(--accent);
+  border-color: rgba(242, 215, 166, 0.2);
+}
+
+.attachment-btn:hover {
+  border-color: rgba(242, 215, 166, 0.4);
+  background: rgba(242, 215, 166, 0.08);
+}
+
+.composer-toolbar {
+  justify-content: space-between;
+  gap: 0.65rem;
+  border-top: 1px solid var(--line);
+  padding-top: 0.75rem;
+}

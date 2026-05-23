@@ -3,6 +3,7 @@ import type {
   CreateProjectInput,
   CreateRunInput,
   CreateThreadInput,
+  FileInput,
   ProviderTestResult,
   ResolveApprovalInput,
   RunEvent,

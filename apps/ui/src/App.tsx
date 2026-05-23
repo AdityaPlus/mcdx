@@ -123,11 +123,13 @@ export default function App() {
   const [eventRenderCount, setEventRenderCount] = useState(60);
   const [hasUnreadEvents, setHasUnreadEvents] = useState(false);
   const [isEventFeedNearBottom, setIsEventFeedNearBottom] = useState(true);
+  const [attachments, setAttachments] = useState<Array<{ name: string; kind: string; mimeType: string; data: string; size: number }>>([]);
   const deferredThreadSearch = useDeferredValue(threadSearch).trim().toLowerCase();
   const deferredArtifactSearch = useDeferredValue(artifactSearch).trim().toLowerCase();
   const containerRef = useRef<HTMLDivElement | null>(null);
   const preserveScrollOffsetRef = useRef<number | null>(null);
   const previousTimelineLengthRef = useRef(0);
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
 
   useEffect(() => {
     void desktopApi
@@ -501,16 +503,27 @@ export default function App() {
       const project = await ensureProjectForRun();
       const thread = await ensureThreadForRun(project.id);
 
+      const filesInput = attachments.length > 0
+        ? attachments.map(a => ({
+            kind: a.kind as "image" | "document" | "data" | "archive",
+            name: a.name,
+            mimeType: a.mimeType,
+            data: a.data,
+            size: a.size
+          }))
+        : undefined;
 
       await desktopApi.createRun({
         threadId: thread.id,
         goal,
         providerId: selectedProviderId || undefined,
-        model: effectiveModel
+        model: effectiveModel,
+        files: filesInput
       });
 
       setGoal("");
       setThreadTitle("");
+      setAttachments([]);
       setStatusMessage(
         settingsForm.approvalPolicy === "trusted-workspace"
           ? "Run created. The app will execute autonomously and stream progress here."
@@ -519,6 +532,59 @@ export default function App() {
     } catch (error) {
       setStatusMessage(error instanceof Error ? error.message : "Failed to create run.");
     }
+  }
+
+  function handleFileSelect(event: React.ChangeEvent<HTMLInputElement>) {
+    const files = event.target.files;
+    if (!files) return;
+
+    const newAttachments: typeof attachments = [];
+
+    void Promise.all(Array.from(files).map(file => {
+      return new Promise<void>((resolve) => {
+        const reader = new FileReader();
+        reader.onload = () => {
+          const data = reader.result as string;
+          newAttachments.push({
+            name: file.name,
+            kind: isImageFile(file.name) ? "image" : isArchiveFile(file.name) ? "archive" : isDocumentFile(file.name) ? "document" : "data",
+            mimeType: file.type || "application/octet-stream",
+            data,
+            size: file.size
+          });
+          resolve();
+        };
+        reader.onerror = () => resolve();
+        if (isImageFile(file.name)) {
+          reader.readAsDataURL(file);
+        } else {
+          reader.readAsText(file);
+        }
+      });
+    })).then(() => {
+      setAttachments(prev => [...prev, ...newAttachments]);
+    });
+
+    event.target.value = "";
+  }
+
+  function handleRemoveAttachment(index: number) {
+    setAttachments(prev => prev.filter((_, i) => i !== index));
+  }
+
+  function isImageFile(name: string): boolean {
+    const ext = name.split(".").pop()?.toLowerCase() || "";
+    return ["png", "jpg", "jpeg", "gif", "svg", "ico", "webp", "bmp", "heic", "tiff"].includes(ext);
+  }
+
+  function isArchiveFile(name: string): boolean {
+    const ext = name.split(".").pop()?.toLowerCase() || "";
+    return ["zip", "tar", "gz", "rar", "7z", "dmg", "pkg"].includes(ext);
+  }
+
+  function isDocumentFile(name: string): boolean {
+    const ext = name.split(".").pop()?.toLowerCase() || "";
+    return ["pdf", "txt", "md", "doc", "docx", "csv", "json", "xml", "yml", "yaml"].includes(ext);
   }
 
   async function handleRetryRun(run: Run) {
@@ -1077,6 +1143,23 @@ export default function App() {
           </div>
 
           <section className={`composer-card ${goal.trim() ? "composer-card-active" : ""}`}>
+            {attachments.length > 0 && (
+              <div style={{ display: "flex", gap: 8, flexWrap: "wrap", marginBottom: 8, paddingTop: 4 }}>
+                {attachments.map((att, i) => (
+                  <div key={i} className="attachment-chip">
+                    {att.kind === "image" && att.data.startsWith("data:") ? (
+                      <img src={att.data} alt={att.name} style={{ width: 40, height: 40, objectFit: "cover", borderRadius: 4 }} />
+                    ) : (
+                      <span className="attachment-icon">
+                        {att.kind === "archive" ? "📦" : att.kind === "document" ? "📄" : "📎"}
+                      </span>
+                    )}
+                    <span className="attachment-name">{att.name}</span>
+                    <button className="mini-icon-button" onClick={() => handleRemoveAttachment(i)} style={{ fontSize: 12, padding: 2 }}>✕</button>
+                  </div>
+                ))}
+              </div>
+            )}
             <textarea
               value={goal}
               onChange={(event) => setGoal(event.target.value)}
@@ -1144,6 +1227,17 @@ export default function App() {
               </div>
 
               <div className="composer-actions">
+                <button type="button" className="mini-icon-button attachment-btn" onClick={() => fileInputRef.current?.click()} title="Attach files (images, documents, data files)" aria-label="Attach files">
+                  <AttachIcon />
+                </button>
+                <input
+                  ref={fileInputRef}
+                  type="file"
+                  multiple
+                  accept="image/*,.pdf,.doc,.docx,.csv,.json,.xml,.yaml,.yml,.txt,.md,.zip,.tar,.gz,.rar,.7z"
+                  style={{ display: "none" }}
+                  onChange={handleFileSelect}
+                />
                 <button
                   className="composer-pill"
                   onClick={handleCreateRun}
@@ -2505,6 +2599,21 @@ function SendIcon() {
         d="m6 12 12-6-3.5 6L18 18 6 12Z"
         fill="currentColor"
         transform="scale(-1,1) translate(-24,0)"
+      />
+    </IconBase>
+  );
+}
+
+function AttachIcon() {
+  return (
+    <IconBase>
+      <path
+        d="M21.44 11.05l-9.19 9.19a6 6 0 0 1-8.49-8.49l9.19-9.19a4 4 0 0 1 5.66 5.66l-9.2 9.19a2 2 0 0 1-2.83-2.83l8.49-8.48"
+        fill="none"
+        stroke="currentColor"
+        strokeWidth="1.5"
+        strokeLinecap="round"
+        strokeLinejoin="round"
       />
     </IconBase>
   );

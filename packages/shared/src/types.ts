@@ -360,12 +360,23 @@ export interface CreateThreadInput {
   title: string;
 }
 
+export type FileInputKind = "image" | "document" | "data" | "archive";
+
+export interface FileInput {
+  kind: FileInputKind;
+  name: string;
+  mimeType: string;
+  data: string;
+  size: number;
+}
+
 export interface CreateRunInput {
   threadId: string;
   goal: string;
   mode?: RunMode;
   providerId?: string;
   model?: string;
+  files?: FileInput[];
 }
 
 export interface ResolveApprovalInput {
