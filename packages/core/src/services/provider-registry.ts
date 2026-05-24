@@ -1123,8 +1123,13 @@ function mimeTypeFromData(data: string): string {
 }
 
 function stripCodeFences(content: string): string {
-  const fenced = content.match(/^```[^\n]*\n([\s\S]*?)\n```$/);
-  return fenced ? fenced[1] : content;
+  const trimmed = content.trim();
+  const match = trimmed.match(/^```[^\n]*\n([\s\S]*?)\n?```\s*$/);
+  if (match) return match[1];
+  // Try matching with trailing commentary
+  const match2 = trimmed.match(/^```[^\n]*\n([\s\S]*?)```/);
+  if (match2) return match2[1].trim();
+  return trimmed;
 }
 
 function parseJsonPayload<T>(content: string): T {

@@ -2147,7 +2147,7 @@ export class CodexCore extends EventEmitter {
       ]);
 
       try {
-        const rawContent = await this.providers.generateText(
+        let rawContent = await this.providers.generateText(
           provider,
           model,
           FILE_GENERATION_PROMPT,
@@ -2164,22 +2164,59 @@ export class CodexCore extends EventEmitter {
           })
         );
 
-        const content = ensureWritableTextContent(
-          file.path,
-          normalizeGeneratedFileContent(rawContent, file.path),
-          existingContent
-        );
-        generatedFiles.push({
-          path: file.path,
-          reason: file.reason,
-          content
-        });
+        let attempts = 0;
+        const maxGenerationAttempts = 2;
+        while (attempts < maxGenerationAttempts) {
+          const normalized = normalizeGeneratedFileContent(rawContent, file.path);
+          const validated = ensureWritableTextContent(file.path, normalized, existingContent);
 
-        this.attachArtifact(run.id, "note", `Draft ${file.path}`, previewGeneratedContent(content));
-        this.pushDetailedEvent(run.id, "worker", "decision", `Prepared ${file.path}.`, [
-          existingContent === null ? "New file draft completed." : "Existing file draft updated.",
-          `${content.trim().length} visible characters generated`
-        ]);
+          if (isCompleteFileContent(file.path, validated, existingContent)) {
+            generatedFiles.push({
+              path: file.path,
+              reason: file.reason,
+              content: validated
+            });
+            this.attachArtifact(run.id, "note", `Draft ${file.path}`, previewGeneratedContent(validated));
+            this.pushDetailedEvent(run.id, "worker", "decision", `Prepared ${file.path}.`, [
+              existingContent === null ? "New file draft completed." : "Existing file draft updated.",
+              `${validated.trim().length} visible characters generated`
+            ]);
+            break;
+          }
+
+          attempts++;
+          if (attempts >= maxGenerationAttempts) {
+            // Content not complete after retries - still use it but log warning
+            generatedFiles.push({
+              path: file.path,
+              reason: file.reason,
+              content: validated
+            });
+            this.pushDetailedEvent(
+              run.id,
+              "worker",
+              "log",
+              `Generated ${file.path} with ${validated.trim().length} chars (may be partial).`,
+              ["Content validation detected potential truncation. Review the file after approval."]
+            );
+            break;
+          }
+
+          // Retry with a focused prompt
+          this.pushDetailedEvent(run.id, "worker", "log", `Content for ${file.path} appeared incomplete, retrying with focused prompt.`, []);
+          const retryPrompt = `${FILE_GENERATION_PROMPT}\n\n---\nCRITICAL: Your previous response was incomplete. Generate the COMPLETE file content now. Do NOT summarize, truncate, or omit any part. Write the full file from start to finish. Do NOT use placeholders like // ... rest of code.`;
+          rawContent = await this.providers.generateText(
+            provider,
+            model,
+            retryPrompt,
+            JSON.stringify({
+              goal: effectiveGoal,
+              file: { ...file, purpose: file.purpose + " [RETRY: previous output was incomplete. Generate the full file content.]" },
+              existingContent: existingContent ? existingContent.slice(0, 16_000) : null,
+              partialOutput: rawContent.slice(0, 4000)
+            })
+          );
+        }
       } catch (error) {
         this.pushDetailedEvent(
           run.id,
@@ -4408,6 +4445,61 @@ function isBinaryFile(path: string): boolean {
   return IMAGE_EXTENSIONS.has(ext);
 }
 
+function isCompleteFileContent(filePath: string, content: string, existingContent: string | null | undefined): boolean {
+  const trimmed = content.trim();
+  if (!trimmed) return false;
+
+  const ext = filePath.split(".").pop()?.toLowerCase() || "";
+
+  // For code files, check structural completeness
+  if (["ts", "tsx", "js", "jsx", "py", "go", "rs", "java", "kt", "rb", "php", "cs", "swift", "cpp", "c", "h"].includes(ext)) {
+    // Reject if content ends with common truncation markers
+    const truncationMarkers = ["// ...", "/* ...", "...", "TODO(", "FIXME(", "placeholder", "stubb", "stub_", "HACK:", "XXX:"];
+    const lastChars = trimmed.slice(-50);
+    for (const marker of truncationMarkers) {
+      if (lastChars.includes(marker)) return false;
+    }
+
+    // Check balanced braces for code files
+    const codeContent = trimmed.replace(/\/\/.*$/gm, "").replace(/\/\*[\s\S]*?\*\//g, "");
+    const braceCount = (codeContent.match(/{/g) || []).length - (codeContent.match(/}/g) || []).length;
+    const parenCount = (codeContent.match(/\(/g) || []).length - (codeContent.match(/\)/g) || []).length;
+    const bracketCount = (codeContent.match(/\[/g) || []).length - (codeContent.match(/\]/g) || []).length;
+
+    if (Math.abs(braceCount) > 3 || Math.abs(parenCount) > 3 || Math.abs(bracketCount) > 3) {
+      return false;
+    }
+
+    // Minimum size thresholds by language
+    const minSizes: Record<string, number> = { ts: 50, tsx: 50, js: 30, jsx: 30, py: 20, go: 30, rs: 30 };
+    const minSize = minSizes[ext] || 10;
+    if (trimmed.length < minSize && !existingContent) return false;
+
+    // For Python, check for proper indentation and structure
+    if (ext === "py") {
+      const lines = trimmed.split("\n");
+      if (lines.length > 2 && lines.some(l => l.match(/^\s*class\s+\w+$/))) return true; // Has class def
+      if (lines.some(l => l.match(/^\s*def\s+\w+/))) return true; // Has function def
+    }
+
+    // For JSON files, check balanced braces
+    if (ext === "json") {
+      const braceCount2 = (trimmed.match(/{/g) || []).length - (trimmed.match(/}/g) || []).length;
+      const bracketCount2 = (trimmed.match(/\[/g) || []).length - (trimmed.match(/\]/g) || []).length;
+      if (braceCount2 !== 0 || bracketCount2 !== 0) return false;
+    }
+  }
+
+  // For markup files
+  if (["html", "htm", "xml"].includes(ext)) {
+    const openTags = trimmed.match(/<[^/!][^>]*>/g) || [];
+    const closeTags = trimmed.match(/<\/[^>]+>/g) || [];
+    if (openTags.length > 0 && Math.abs(openTags.length - closeTags.length) > 2) return false;
+  }
+
+  return true;
+}
+
 async function readFirstWorkspaceFile(
   workspace: WorkspaceService,
   workspacePath: string,
@@ -5228,17 +5320,49 @@ function normalizeExecutionBlueprint(payload: Partial<ExecutionBlueprintPayload>
 }
 
 function normalizeGeneratedFileContent(content: string, filePath: string): string {
-  const unfenced = content
-    .replace(/^\uFEFF/, "")
-    .replace(/^```[^\n]*\n([\s\S]*?)\n```$/, "$1")
-    .replace(/\r\n/g, "\n")
-    .trim();
+  let unfenced = content.replace(/^\uFEFF/, "");
 
-  if (!unfenced) {
+  // Strip outer code fence if present (handles trailing commentary after fence)
+  const fencedMatch = unfenced.match(/^```[^\n]*\n([\s\S]*?)\n?```\s*$/);
+  if (fencedMatch) {
+    unfenced = fencedMatch[1];
+  } else {
+    // Try matching with possible trailing text after fence
+    const fencedMatch2 = unfenced.match(/^```[^\n]*\n([\s\S]*?)```/);
+    if (fencedMatch2) {
+      unfenced = fencedMatch2[1];
+    }
+  }
+
+  unfenced = unfenced.replace(/\r\n/g, "\n");
+
+  // If content still starts with code fence markers, strip them line-by-line
+  if (unfenced.includes("\n````") || unfenced.startsWith("```")) {
+    const lines = unfenced.split("\n");
+    let startIdx = 0;
+    let endIdx = lines.length;
+    if (/^```/.test(lines[0] || "")) startIdx = 1;
+    const lastLine = lines[lines.length - 1] || "";
+    if (/^```/.test(lastLine)) endIdx = lines.length - 1;
+    if (startIdx > 0 || endIdx < lines.length) {
+      unfenced = lines.slice(startIdx, endIdx).join("\n");
+    }
+  }
+
+  if (!unfenced.trim()) {
     throw new Error(`Model returned empty content for ${filePath}.`);
   }
 
-  return `${unfenced}\n`;
+  // Validate content doesn't contain leaked code fence markers in the middle
+  const hasLeakedFences = unfenced.replace(/^```[^\n]*\n/, "").includes("```");
+  if (hasLeakedFences) {
+    unfenced = unfenced.split("```")[0].trim();
+    if (!unfenced.trim()) {
+      throw new Error(`Model returned content with leaked code fences for ${filePath}.`);
+    }
+  }
+
+  return `${unfenced.trim()}\n`;
 }
 
 function ensureWritableTextContent(filePath: string, content: string, existingContent?: string | null): string {
