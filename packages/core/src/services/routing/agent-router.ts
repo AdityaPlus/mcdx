@@ -1,5 +1,5 @@
 import type { ProviderProfile } from "@mcodex/shared";
-import type { ProviderRegistry, ToolCallRequest, ToolCallResult } from "../provider-registry.js";
+import type { ChatMessage, ProviderRegistry, ToolCallRequest, ToolCallResult } from "../provider-registry.js";
 import type { ToolRegistry } from "../tool-calls/registry.js";
 import type { ContextWindowManager } from "../context/manager.js";
 
@@ -311,7 +311,7 @@ export class AgentRouter {
         context: { workspacePath: context.workspacePath || "" }
       });
 
-      const toolMessages: Array<{ role: string; content?: string; tool_calls?: unknown; tool_call_id?: string }> = [];
+      const toolMessages: ChatMessage[] = [];
 
       for (const tc of result.toolCalls) {
         toolMessages.push({
@@ -329,7 +329,7 @@ export class AgentRouter {
         });
       }
 
- contextManager.addMessages(toolMessages as Array<{ role: "system" | "user" | "assistant"; content?: string }>);
+      contextManager.addMessages(toolMessages);
       messages = contextManager.getMessages();
     }
 
@@ -377,7 +377,7 @@ export class AgentRouter {
         context: { workspacePath: context.workspacePath || "" }
       });
 
-      const toolMessages: Array<{ role: string; content?: string; tool_calls?: unknown; tool_call_id?: string }> = [];
+      const toolMessages: ChatMessage[] = [];
 
       for (const tc of result.toolCalls) {
         toolMessages.push({
@@ -395,7 +395,7 @@ export class AgentRouter {
         });
       }
 
-      contextManager.addMessages(toolMessages as Array<{ role: "system" | "user" | "assistant"; content?: string }>);
+      contextManager.addMessages(toolMessages);
       messages = contextManager.getMessages();
     }
 
@@ -436,6 +436,7 @@ export class AgentRouter {
       "# Available Tools",
       "You have access to these tools:",
       "- read_file(path): Read file contents",
+      "- patch_file(path, search, replace, regex, replace_all): Apply targeted edits to existing files",
       "- write_file(path, content): Write file contents",
       "- list_files(directory, maxDepth): List workspace files",
       "- search_files(pattern, path): Search file contents",
@@ -449,7 +450,7 @@ export class AgentRouter {
       "- browser_navigate(url): Fetch web page content",
       "",
       "# Instructions",
-      "Always read files before modifying them. Keep changes focused and minimal.",
+      "Always read files before modifying them. Keep changes focused and minimal. Prefer patch_file for small edits to existing files.",
       "When executing commands, stay within the workspace directory."
     ];
 

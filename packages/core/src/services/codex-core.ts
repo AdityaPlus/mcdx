@@ -10,6 +10,7 @@ import type {
   CreateRunInput,
   CreateThreadInput,
   ExecutionTrace,
+  FileInput,
   FileInsight,
   HistoricalKnowledgeEntry,
   ProjectContext,
@@ -30,6 +31,7 @@ import type {
 import {
   ACTION_PLAN_PROMPT,
   ARCHITECT_PROMPT,
+  ATTACHMENT_ANALYSIS_PROMPT,
   AUTONOMY_CHECK_PROMPT,
   EXPLAINER_PROMPT,
   EXECUTION_PLAN_PROMPT,
@@ -990,7 +992,88 @@ export class CodexCore extends EventEmitter {
     return dirty;
   }
 
-  private async startPmRun(runId: string, files?: import("@mcodex/shared").FileInput[]): Promise<void> {
+  private async buildAttachmentContext(
+    run: Run,
+    provider: ProviderProfile,
+    model: string,
+    files?: FileInput[]
+  ): Promise<string> {
+    const attachments = (files || []).filter((file) => file.name || file.data);
+    if (attachments.length === 0) {
+      return "";
+    }
+
+    const metadata = attachments.map((file) => formatAttachmentMetadata(file)).join("\n");
+    const textExcerpts = attachments
+      .filter((file) => file.kind !== "image" && file.data && !file.data.startsWith("data:"))
+      .slice(0, 6)
+      .map((file) => [
+        `File: ${file.name}`,
+        `MIME: ${file.mimeType || "application/octet-stream"}`,
+        file.data.slice(0, 4000)
+      ].join("\n"))
+      .join("\n\n");
+
+    const imageFiles = attachments.filter((file) => file.kind === "image" && file.data);
+    let imageAnalysis = "";
+
+    if (imageFiles.length > 0 && provider.capabilities.vision) {
+      try {
+        imageAnalysis = await this.providers.generateTextWithVision(
+          provider,
+          model,
+          ATTACHMENT_ANALYSIS_PROMPT,
+          [
+            {
+              role: "user",
+              parts: [
+                {
+                  type: "text",
+                  text: [
+                    `User request: ${run.goal}`,
+                    `Attached files:\n${metadata}`,
+                    "Extract the image details that a later software-development agent needs."
+                  ].join("\n\n")
+                },
+                ...imageFiles.slice(0, 4).map((file) => ({
+                  type: "image" as const,
+                  data: file.data
+                }))
+              ]
+            }
+          ]
+        );
+      } catch (error) {
+        imageAnalysis = `Image analysis failed: ${error instanceof Error ? error.message : "Unknown provider error."}`;
+      }
+    } else if (imageFiles.length > 0) {
+      imageAnalysis = "Image attachments were uploaded, but the selected provider does not advertise vision support.";
+    }
+
+    const context = [
+      "Attached files:",
+      metadata,
+      textExcerpts ? `Text attachment excerpts:\n${textExcerpts}` : null,
+      imageAnalysis ? `Image analysis:\n${imageAnalysis}` : null
+    ]
+      .filter((section): section is string => Boolean(section))
+      .join("\n\n")
+      .slice(0, 20_000);
+
+    this.attachArtifact(run.id, "note", "Attachment Context", context);
+    this.pushDetailedEvent(run.id, "pm", "status", "Prepared attached file context.", [
+      `Files: ${compactList(attachments.map((file) => file.name), 5)}`,
+      imageFiles.length > 0
+        ? provider.capabilities.vision
+          ? `Images analyzed: ${Math.min(imageFiles.length, 4)}`
+          : "Images were not analyzed because the selected provider is not vision-capable."
+        : null
+    ]);
+
+    return context;
+  }
+
+  private async startPmRun(runId: string, files?: FileInput[]): Promise<void> {
     const run = this.requireRun(runId);
     const project = this.requireProject(run.projectId);
     let provider = run.providerId ? this.requireProvider(run.providerId) : undefined;
@@ -1016,6 +1099,7 @@ export class CodexCore extends EventEmitter {
       const contextBundle = await this.refreshProjectContext(run.projectId, "run-start");
       this.attachContextArtifacts(run.id, contextBundle);
       const contextInjection = this.buildContextInjection(run, contextBundle);
+      const attachmentContext = await this.buildAttachmentContext(run, provider, model, files);
 
       let rawIntent: UserIntentPayload;
 
@@ -1030,7 +1114,18 @@ export class CodexCore extends EventEmitter {
         const intentMessages: Array<{ role: "user" | "assistant"; parts: Array<{ type: "text" | "image"; data?: string; text?: string }> }> = [
           {
             role: "user",
-            parts: [...textParts, ...imageParts, { type: "text" as const, text: `Goal: ${run.goal}\nContext: ${contextInjection}` }]
+            parts: [
+              ...textParts,
+              ...imageParts,
+              {
+                type: "text" as const,
+                text: [
+                  `Goal: ${run.goal}`,
+                  `Context: ${contextInjection}`,
+                  attachmentContext ? `Attachment context: ${attachmentContext}` : null
+                ].filter(Boolean).join("\n\n")
+              }
+            ]
           }
         ];
 
@@ -1047,7 +1142,8 @@ export class CodexCore extends EventEmitter {
           INPUT_INTENT_REVIEW_PROMPT,
           JSON.stringify({
             goal: run.goal,
-            context: JSON.parse(contextInjection)
+            context: JSON.parse(contextInjection),
+            attachmentContext: attachmentContext || undefined
           })
         );
       }
@@ -2529,7 +2625,11 @@ export class CodexCore extends EventEmitter {
 
   private getEffectiveRunGoal(run: Run): string {
     const brief = this.findArtifactContent(run.id, "Agent Brief")?.trim();
-    return brief && brief.length > 0 ? brief : run.goal;
+    const baseGoal = brief && brief.length > 0 ? brief : run.goal;
+    const attachmentContext = this.findArtifactContent(run.id, "Attachment Context")?.trim();
+    return attachmentContext
+      ? `${baseGoal}\n\nAttached file context:\n${attachmentContext}`
+      : baseGoal;
   }
 
   private resolveRunModeForIntent(agent: string, intent: string, brief: string): Run["mode"] {
@@ -5518,6 +5618,28 @@ function inferFileFromCommandOutput(output: string): string | null {
   const normalized = output.replaceAll("\\", "/");
   const match = normalized.match(/([A-Za-z0-9_.\-\/]+?\.(?:ts|tsx|js|jsx|json|py|go|rs|java|kt|rb|php|cs|swift|html|css|scss|md|toml|ya?ml))(?::\d+)?/);
   return match?.[1] || null;
+}
+
+function formatAttachmentMetadata(file: FileInput): string {
+  return `- ${file.name} (${file.kind}, ${file.mimeType || "application/octet-stream"}, ${formatByteSize(file.size)})`;
+}
+
+function formatByteSize(bytes: number): string {
+  if (!Number.isFinite(bytes) || bytes < 0) {
+    return "unknown size";
+  }
+
+  if (bytes < 1024) {
+    return `${bytes} B`;
+  }
+
+  const kib = bytes / 1024;
+  if (kib < 1024) {
+    return `${kib.toFixed(kib >= 10 ? 0 : 1)} KB`;
+  }
+
+  const mib = kib / 1024;
+  return `${mib.toFixed(mib >= 10 ? 0 : 1)} MB`;
 }
 
 function isMutationRequest(text: string): boolean {

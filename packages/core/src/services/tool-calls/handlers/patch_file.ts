@@ -52,23 +52,22 @@ const handler: ToolHandler = async (args, context) => {
     // Read file content
     let fileContent = await readFile(fullPath, "utf8");
 
-    // Build the regex or use string replacement
-    let flags = "g";
-    if (ignore_case) flags += "i";
-
-    let pattern: RegExp | string;
     let replacementCount = 0;
 
     if (regex) {
-      const regexFlags = ignore_case ? "gi" : "g";
+      const regexFlags = `${replace_all ? "g" : ""}${ignore_case ? "i" : ""}`;
+      const countRegexFlags = `g${ignore_case ? "i" : ""}`;
+      let pattern: RegExp;
+      let countPattern: RegExp;
       try {
         pattern = new RegExp(search, regexFlags);
+        countPattern = new RegExp(search, countRegexFlags);
       } catch (e) {
         return { tool: "patch_file", content: `Error: Invalid regex pattern: ${e instanceof Error ? e.message : String(e)}`, isError: true };
       }
 
       // Count matches
-      const matches = fileContent.match(pattern);
+      const matches = fileContent.match(countPattern);
       if (matches === null) {
         if (require_match) {
           return { tool: "patch_file", content: `Error: No matches found for pattern: ${search}`, isError: true };
@@ -80,7 +79,7 @@ const handler: ToolHandler = async (args, context) => {
         };
       }
 
-      replacementCount = matches.length;
+      replacementCount = replace_all ? matches.length : 1;
       const replaced = fileContent.replace(pattern, replace);
 
       if (replacementCount === 0) {

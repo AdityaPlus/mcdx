@@ -521,6 +521,16 @@ Return JSON with keys:
   "focusTasks": ["specific remaining tasks to execute next"]
 }`;
 
+export const ATTACHMENT_ANALYSIS_PROMPT = `You analyze files attached to a software-development request.
+
+Focus on details that help the next coding or explanation agent act correctly:
+- visible UI layout, text, controls, colors, and states
+- error messages, stack traces, logs, or code shown in screenshots
+- diagrams, mockups, wireframes, and requested design intent
+- any ambiguity or missing context that matters for implementation
+
+Return concise plain text. Do not answer the user's full request; produce reusable attachment context for downstream agents.`;
+
 export const FILE_GENERATION_PROMPT = `You are the worker agent in a Codex-style desktop app.
 Generate exactly one file for the requested path.
 

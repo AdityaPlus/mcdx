@@ -43,8 +43,9 @@ interface ProviderHttpChunkContext {
 }
 
 export interface ChatMessage {
-  role: "system" | "user" | "assistant";
+  role: "system" | "user" | "assistant" | "tool";
   content?: string;
+  tool_call_id?: string;
   tool_calls?: Array<{
     id: string;
     type: string;
@@ -428,17 +429,7 @@ export class ProviderRegistry {
         },
         {
           role: "user",
-          content: messages.flatMap((m) => {
-            const textPart = m.parts.find(p => p.type === "text");
-            const imageParts = m.parts.filter(p => p.type === "image").map(p => ({
-              type: "image_url" as const,
-              image_url: {
-                url: `data:${provider.kind === "anthropic" ? "" : p.data?.startsWith("data:") ? p.data : `data:image/${mimeTypeFromData(p.data || "png")};base64,${p.data}`}`,
-                detail: "high"
-              }
-            }));
-            return textPart ? [{ type: "text" as const, text: textPart.text || "" }, ...imageParts] : imageParts;
-          })
+          content: messages.flatMap((m) => buildVisionContentParts(m.parts))
         }
       ]
     };
@@ -588,9 +579,9 @@ export class ProviderRegistry {
         };
       }
 
-      if (accumulated.trim()) {
+      if (parsed.content) {
         return {
-          content: accumulated.trim(),
+          content: parsed.content,
           toolCalls: [],
           needsToolResults: false
         };
@@ -637,6 +628,7 @@ export class ProviderRegistry {
       messages: messages.map((m) => ({
         role: m.role,
         content: m.content,
+        tool_call_id: m.tool_call_id,
         tool_calls: m.tool_calls
       })),
       tools: tools.map((t) => ({
@@ -671,11 +663,11 @@ export class ProviderRegistry {
       throw new ProviderHttpError(response.status, buildResponseError(response));
     }
 
-    const content = isEventStreamResponse(response)
-      ? extractStreamedChoiceContent(response.body)
-      : extractChoiceContent(parseProviderJson(response.body));
+    if (!response.body.trim()) {
+      throw new Error("Provider returned an empty response.");
+    }
 
-    return content;
+    return response.body;
   }
 
   private async requestChatContentWithToolsStreaming(
@@ -692,6 +684,7 @@ export class ProviderRegistry {
       messages: messages.map((m) => ({
         role: m.role,
         content: m.content,
+        tool_call_id: m.tool_call_id,
         tool_calls: m.tool_calls
       })),
       tools: tools.map((t) => ({
@@ -776,21 +769,16 @@ function parseToolCallResponse(content: string): { content: string; toolCalls: T
   const trimmed = content.trim();
 
   const data = parseProviderJson(trimmed);
-  if (data && typeof data === "object") {
-    const choices = (data as Record<string, unknown>).choices;
-    if (Array.isArray(choices) && choices.length > 0) {
-      const choice = choices[0] as Record<string, unknown>;
-      const toolCallsArr = choice.tool_calls as Array<{ id: string; function: { name: string; arguments: string } }> | undefined;
-      if (toolCallsArr && toolCallsArr.length > 0) {
-        return {
-          content: "",
-          toolCalls: toolCallsArr.map((tc) => ({
-            id: tc.id,
-            name: tc.function.name,
-            arguments: tc.function.arguments
-          }))
-        };
-      }
+  const parsedCompletion = parseToolCallsFromChatPayload(data);
+  if (parsedCompletion) {
+    return parsedCompletion;
+  }
+
+  const ssePayloads = extractSseDataPayloads(trimmed).filter((payload) => payload !== "[DONE]");
+  if (ssePayloads.length > 0) {
+    const streamed = mergeStreamedToolPayloads(ssePayloads);
+    if (streamed.toolCalls.length > 0 || streamed.content) {
+      return streamed;
     }
   }
 
@@ -815,6 +803,163 @@ function parseToolCallResponse(content: string): { content: string; toolCalls: T
   }
 
   return { content: trimmed, toolCalls: [] };
+}
+
+function parseToolCallsFromChatPayload(data: unknown): { content: string; toolCalls: ToolCallRequest[] } | null {
+  if (!data || typeof data !== "object") {
+    return null;
+  }
+
+  const choices = Reflect.get(data, "choices");
+  if (!Array.isArray(choices) || choices.length === 0) {
+    return null;
+  }
+
+  const contentParts: string[] = [];
+  const toolCalls: ToolCallRequest[] = [];
+
+  for (const choice of choices) {
+    if (!choice || typeof choice !== "object") {
+      continue;
+    }
+
+    const message = Reflect.get(choice, "message");
+    if (message && typeof message === "object") {
+      contentParts.push(extractContentValue(Reflect.get(message, "content") as string | ContentPart[] | undefined));
+      toolCalls.push(...readCompleteToolCalls(message));
+    }
+
+    contentParts.push(extractContentValue(Reflect.get(choice, "content") as string | ContentPart[] | undefined));
+    toolCalls.push(...readCompleteToolCalls(choice));
+  }
+
+  const content = contentParts.join("").trim();
+
+  if (toolCalls.length === 0 && !content) {
+    return null;
+  }
+
+  return { content: toolCalls.length > 0 ? "" : content, toolCalls };
+}
+
+function readCompleteToolCalls(container: object): ToolCallRequest[] {
+  const value = Reflect.get(container, "tool_calls");
+  if (!Array.isArray(value)) {
+    return [];
+  }
+
+  return value
+    .map((entry, index) => completeToolCallToRequest(entry, index))
+    .filter((entry): entry is ToolCallRequest => Boolean(entry));
+}
+
+function completeToolCallToRequest(entry: unknown, index: number): ToolCallRequest | null {
+  if (!entry || typeof entry !== "object") {
+    return null;
+  }
+
+  const fn = Reflect.get(entry, "function");
+  if (!fn || typeof fn !== "object") {
+    return null;
+  }
+
+  const name = Reflect.get(fn, "name");
+  if (typeof name !== "string" || !name.trim()) {
+    return null;
+  }
+
+  const rawArgs = Reflect.get(fn, "arguments");
+  const args = typeof rawArgs === "string" ? rawArgs : JSON.stringify(rawArgs ?? {});
+  const id = Reflect.get(entry, "id");
+
+  return {
+    id: typeof id === "string" && id.trim() ? id : `call_${Date.now()}_${index}`,
+    name,
+    arguments: args
+  };
+}
+
+function mergeStreamedToolPayloads(payloads: string[]): { content: string; toolCalls: ToolCallRequest[] } {
+  const contentParts: string[] = [];
+  const toolCallParts = new Map<number, { id: string; name: string; arguments: string }>();
+
+  for (const payload of payloads) {
+    const data = parseProviderJson(payload);
+    if (!data || typeof data !== "object") {
+      continue;
+    }
+
+    const completion = parseToolCallsFromChatPayload(data);
+    if (completion?.toolCalls.length) {
+      return completion;
+    }
+
+    const choices = Reflect.get(data, "choices");
+    if (!Array.isArray(choices)) {
+      continue;
+    }
+
+    for (const choice of choices) {
+      if (!choice || typeof choice !== "object") {
+        continue;
+      }
+
+      const delta = Reflect.get(choice, "delta");
+      if (!delta || typeof delta !== "object") {
+        continue;
+      }
+
+      contentParts.push(extractContentValue(Reflect.get(delta, "content") as string | ContentPart[] | undefined));
+
+      const deltaToolCalls = Reflect.get(delta, "tool_calls");
+      if (!Array.isArray(deltaToolCalls)) {
+        continue;
+      }
+
+      for (const entry of deltaToolCalls) {
+        if (!entry || typeof entry !== "object") {
+          continue;
+        }
+
+        const indexValue = Reflect.get(entry, "index");
+        const index = typeof indexValue === "number" ? indexValue : toolCallParts.size;
+        const current = toolCallParts.get(index) ?? { id: "", name: "", arguments: "" };
+        const id = Reflect.get(entry, "id");
+        if (typeof id === "string" && id) {
+          current.id = id;
+        }
+
+        const fn = Reflect.get(entry, "function");
+        if (fn && typeof fn === "object") {
+          const name = Reflect.get(fn, "name");
+          if (typeof name === "string") {
+            current.name += name;
+          }
+
+          const args = Reflect.get(fn, "arguments");
+          if (typeof args === "string") {
+            current.arguments += args;
+          }
+        }
+
+        toolCallParts.set(index, current);
+      }
+    }
+  }
+
+  const toolCalls = Array.from(toolCallParts.entries())
+    .sort(([left], [right]) => left - right)
+    .map(([index, entry]) => ({
+      id: entry.id || `call_${Date.now()}_${index}`,
+      name: entry.name,
+      arguments: entry.arguments || "{}"
+    }))
+    .filter((entry) => entry.name);
+
+  return {
+    content: toolCalls.length > 0 ? "" : contentParts.join("").trim(),
+    toolCalls
+  };
 }
 
 function ensureTrailingSlash(endpoint: string): string {
@@ -1116,10 +1261,53 @@ function extractModelIds(payload: unknown): string[] {
   return Array.from(new Set(modelIds)).sort((left, right) => left.localeCompare(right));
 }
 
+function buildVisionContentParts(
+  parts: Array<{ type: "text" | "image"; data?: string; text?: string }>
+): Array<{ type: "text"; text: string } | { type: "image_url"; image_url: { url: string; detail: "high" } }> {
+  const contentParts: Array<{ type: "text"; text: string } | { type: "image_url"; image_url: { url: string; detail: "high" } }> = [];
+
+  for (const part of parts) {
+    if (part.type === "text") {
+      const text = part.text || "";
+      if (text) {
+        contentParts.push({ type: "text", text });
+      }
+      continue;
+    }
+
+    if (!part.data) {
+      continue;
+    }
+
+    contentParts.push({
+      type: "image_url",
+      image_url: {
+        url: normalizeImageDataUrl(part.data),
+        detail: "high"
+      }
+    });
+  }
+
+  return contentParts;
+}
+
+function normalizeImageDataUrl(data: string): string {
+  const trimmed = data.trim();
+  if (trimmed.startsWith("data:")) {
+    return trimmed;
+  }
+
+  return `data:${mimeTypeFromData(trimmed)};base64,${trimmed}`;
+}
+
 function mimeTypeFromData(data: string): string {
   const matches = data.match(/^data:([a-zA-Z0-9]+\/[a-zA-Z0-9+.|-]+);base64,/);
   if (matches && matches[1]) return matches[1];
-  return "application/octet-stream";
+  if (data.startsWith("/9j/")) return "image/jpeg";
+  if (data.startsWith("iVBORw0KGgo")) return "image/png";
+  if (data.startsWith("R0lGOD")) return "image/gif";
+  if (data.startsWith("UklGR")) return "image/webp";
+  return "image/png";
 }
 
 function stripCodeFences(content: string): string {

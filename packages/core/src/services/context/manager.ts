@@ -39,7 +39,7 @@ export class ContextWindowManager {
     this.workspace = workspace;
   }
 
-  addMessage(role: "system" | "user" | "assistant", content: string): void {
+  addMessage(role: "system" | "user" | "assistant" | "tool", content: string): void {
     this.conversationHistory.push({ role, content });
     this._recalcBudget();
   }
@@ -47,8 +47,10 @@ export class ContextWindowManager {
  addMessages(messages: Array<ChatMessage | GenericMessage>): void {
     for (const msg of messages) {
       this.conversationHistory.push({
-        role: msg.role as "system" | "user" | "assistant",
-        content: msg.content || ""
+        role: msg.role as "system" | "user" | "assistant" | "tool",
+        content: msg.content || "",
+        tool_call_id: "tool_call_id" in msg && typeof msg.tool_call_id === "string" ? msg.tool_call_id : undefined,
+        tool_calls: "tool_calls" in msg && Array.isArray(msg.tool_calls) ? msg.tool_calls : undefined
       });
     }
     this._recalcBudget();
@@ -294,9 +296,9 @@ export class ContextWindowManager {
       keyFiles,
       "",
       `# Instructions`,
-      `You are working in a real workspace. Use your available tools (read_file, write_file, execute_command, git_diff, etc.) to complete the user's goal.`,
+      `You are working in a real workspace. Use your available tools (read_file, patch_file, write_file, execute_command, git_diff, etc.) to complete the user's goal.`,
       `Always read files before modifying them. Only include files in your context that are directly relevant to the current goal.`,
-      `Keep changes focused and minimal. Prefer editing existing files over creating new ones.`,
+      `Keep changes focused and minimal. Prefer patch_file for targeted edits to existing files and write_file for new files or full rewrites.`,
       `When executing commands, be aware of the workspace context. Do not run commands that escape the workspace directory.`
     ].filter(Boolean).join("\n");
   }
