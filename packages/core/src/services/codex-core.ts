@@ -1262,7 +1262,7 @@ export class CodexCore extends EventEmitter {
 
     const tools = this.createToolRegistryForRun(run);
     const contextManager = this.getContextManager(run.id);
-
+    contextManager.addMessages([{role: "user",content: brief}]);
     const result = await this.agentRouter.runMultiTurn({
       agentType,
       provider,
