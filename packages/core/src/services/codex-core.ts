@@ -609,7 +609,6 @@ export class CodexCore extends EventEmitter {
     this.pushDetailedEvent(run.id, "user", "goal", "", [run.goal]);
     await this.persist();
 
-    // void this.startRun(run.id);
     void this.providers.withStreamHandler(
       this.createProviderStreamReporter(run.id),
       () => this.startPmRun(run.id, input.files)
@@ -695,57 +694,23 @@ export class CodexCore extends EventEmitter {
     const run = this.requireRun(runId);
     const workspacePath = this.getWorkspacePathForRun(run);
     const tools = this.createToolRegistryForRun(run);
-    const results: Array<{ tool_call_id: string; tool: string; content: string; isError: boolean }> = [];
 
-    for (const call of toolCalls) {
-      try {
-        const args = typeof call.arguments === "string" ? JSON.parse(call.arguments) : call.arguments;
-        const execution = await tools.execute(call.name, args);
-        results.push({
-          tool_call_id: call.id,
-          tool: call.name,
-          content: execution.content,
-          isError: execution.isError || false
-        });
+    const results = await this.agentRouter.executeToolCalls({
+      toolCalls,
+      tools,
+      context: { workspacePath }
+    });
 
-        this.pushDetailedEvent(runId, "worker", "status", `Tool: ${call.name}`, [
-          execution.content.slice(0, 500)
-        ]);
-
-        if (execution.isError) {
-          this.attachArtifact(runId, "note", `Tool Error: ${call.name}`, execution.content);
-        }
-      } catch (error) {
-        results.push({
-          tool_call_id: call.id,
-          tool: call.name,
-          content: error instanceof Error ? error.message : "Unknown tool error",
-          isError: true
-        });
+    for (const result of results) {
+      if (result.isError) {
+        this.attachArtifact(runId, "note", `Tool Error: ${result.tool}`, result.content);
       }
     }
 
     return results;
   }
 
-  private async buildToolCallMessages(messages: Array<{ role: string; content?: string; tool_calls?: unknown[] }>, toolResults: Array<{ tool_call_id: string; content: string }>): Promise<Array<{ role: string; content?: string }>> {
-    const resultMessages: Array<{ role: string; content?: string }> = [];
-
-    for (const msg of messages) {
-      if (msg.role === "assistant" && Array.isArray(msg.tool_calls) && msg.tool_calls.length > 0) {
-        resultMessages.push({ role: "assistant", content: "" });
-        for (const tr of toolResults) {
-          resultMessages.push({ role: "tool" as const, content: tr.content });
-        }
-      } else {
-        resultMessages.push({ role: msg.role, content: msg.content });
-      }
-    }
-
-    return resultMessages;
-  }
-
-  private async storeRunKnowledge(run: Run, summary: RunSummaryRecord): Promise<void> {
+ private async storeRunKnowledge(run: Run, summary: RunSummaryRecord): Promise<void> {
     await this.knowledgeStore.storeRunSummary({
       runId: run.id,
       projectId: run.projectId,
@@ -1240,293 +1205,93 @@ export class CodexCore extends EventEmitter {
         userIntent.user_message
       ]);
 
-      switch (agent) {
-        case "coder_agent":
-          await this.codeRun(run.id);
-          break;
-
-        case "debugger_agent":
-          await this.debugRun(run.id);
-          break;
-
-        case "explainer_agent":
-          await this.explainRun(run.id);
-          break;
-
-        case "architect_agent":
-          await this.architectRun(run.id);
-          break;
-
-        case "review_agent":
-          await this.reviewRun(run.id);
-          break;
-
-        case "test_agent":
-          await this.testRun(run.id);
-          break;
-
-        case "devops_agent":
-          await this.devopsRun(run.id);
-          break;
-
-        case "project_agent":
-          await this.projectRun(run.id);
-          break;
-
-        case "router_fallback":
-          await this.routerFallbackRun(run.id);
-          break;
-
-        default:
-          throw new Error(`Unrecognized agent directive: ${agent}`);
-      }
+      await this.routeAndExecuteAgent(run.id, agent as import("./routing/agent-router.js").AgentType, userIntent.intent, userIntent.next_action.prompt || userIntent.user_message || run.goal);
     } catch (error) {
       await this.failRun(run.id, error);
     }
   }
 
-  private async codeRun(runId: string): Promise<void> {
-    const run = this.requireRun(runId);
-    run.mode = "code";
-    run.status = "running";
-    run.stage = "planning";
-    run.updatedAt = nowIso();
-    this.pushDetailedEvent(run.id, "worker", "status", "Coder pipeline selected.", [
-      "Planning only the concrete workspace changes required for this request."
-    ]);
-    await this.persist();
-    await this.runActionAgent(runId, "coder_agent", "Generate and apply the requested project changes.");
-  }
-
-  private async debugRun(runId: string): Promise<void> {
-    const run = this.requireRun(runId);
-    run.mode = "code";
-    run.status = "running";
-    run.stage = "review";
-    run.updatedAt = nowIso();
-    this.pushDetailedEvent(run.id, "worker", "status", "Debugger pipeline selected.", [
-      "Reproducing failures, diagnosing the root cause, and preparing a targeted fix."
-    ]);
-    await this.persist();
-    await this.runDebugAgent(runId);
-  }
-
-  private async explainRun(runId: string): Promise<void> {
+  private async routeAndExecuteAgent(runId: string, agentType: import("./routing/agent-router.js").AgentType, intent: string, brief: string): Promise<void> {
     const run = this.requireRun(runId);
     const project = this.requireProject(run.projectId);
     const provider = run.providerId ? this.requireProvider(run.providerId) : undefined;
     const model = run.model;
 
     if (!provider || !model) {
-      throw new Error("Select a provider and model before starting an explanation run.");
+      throw new Error("Select a provider and model before starting an execution run.");
     }
 
-    run.mode = "ask";
     run.status = "running";
-    run.stage = "review";
     run.updatedAt = nowIso();
-    this.pushDetailedEvent(run.id, "critic", "status", "Explainer pipeline selected.", [
-      "Analyzing the current project context and relevant files."
-    ]);
-    await this.persist();
-
-    const contextBundle = await this.refreshProjectContext(run.projectId, "explain-run");
-    this.attachContextArtifacts(run.id, contextBundle);
-    const contextInjection = this.buildContextInjection(run, contextBundle);
-    const workspaceContext = await this.buildTaskWorkspaceContext(
-      run,
-      project.workspacePath,
-      contextBundle,
-      normalizePlanningPayload({}),
-      {
-        reason: "Answer the current question with project-aware context.",
-        focusTasks: [],
-        source: "initial"
-      }
-    );
-    this.attachArtifact(run.id, "note", "Workspace Context", workspaceContext);
-
-    const explanation = await this.providers.generateText(
-      provider,
-      model,
-      EXPLAINER_PROMPT,
-      JSON.stringify({
-        question: this.getEffectiveRunGoal(run),
-        context: JSON.parse(contextInjection),
-        workspaceContext
-      })
-    );
-    const preview = explanation
-      .split(/\r?\n/)
-      .map((line) => line.trim())
-      .filter(Boolean)
-      .slice(0, 4);
-
-    await this.completeInformationalRun(run.id, "Explanation", explanation, "Explanation prepared.", [
-      ...preview,
-      preview.length === 0 ? "The full explanation is available in the artifacts panel." : null
-    ]);
-  }
-
-  private async architectRun(runId: string): Promise<void> {
-    const run = this.requireRun(runId);
-    run.mode = "ask";
-    run.status = "running";
-    run.stage = "architecture";
-    run.updatedAt = nowIso();
-    this.pushDetailedEvent(run.id, "architect", "status", "Architecture pipeline selected.", [
-      "Generating a design report with specification, architecture, execution plan, and key risks."
-    ]);
-    await this.persist();
-    await this.runArchitectureReport(runId);
-  }
-
-  private async reviewRun(runId: string): Promise<void> {
-    const run = this.requireRun(runId);
-    run.mode = "review";
-    run.status = "running";
-    run.stage = "review";
-    run.updatedAt = nowIso();
-    this.pushDetailedEvent(run.id, "critic", "status", "Review pipeline selected.", [
-      "Analyzing the workspace and producing review findings without modifying files."
-    ]);
-    await this.persist();
-    await this.runWorkspaceReviewReport(runId);
-  }
-
-  private async testRun(runId: string): Promise<void> {
-    const run = this.requireRun(runId);
-    run.mode = "review";
-    run.status = "running";
-    run.stage = "qa";
-    run.updatedAt = nowIso();
-    this.pushDetailedEvent(run.id, "qa", "status", "Test pipeline selected.", [
-      "Running a detailed validation audit and preparing an issues report without auto-fixing code."
-    ]);
-    await this.persist();
-    await this.runTestingAudit(runId);
-  }
-
-  private async devopsRun(runId: string): Promise<void> {
-    const run = this.requireRun(runId);
-    const project = this.requireProject(run.projectId);
-    const provider = run.providerId ? this.requireProvider(run.providerId) : undefined;
-    const model = run.model;
-
-    if (!provider || !model) {
-      throw new Error("Select a provider and model before starting a DevOps run.");
-    }
-
-    run.mode = "code";
-    run.status = "running";
-    run.stage = "planning";
-    run.updatedAt = nowIso();
-
-    const goal = this.getEffectiveRunGoal(run);
-    const devopsSpecialization = this._classifyDevopsGoal(goal);
-
-    this.pushDetailedEvent(run.id, "worker", "status", "DevOps pipeline selected.", [
-      `Specialization: ${devopsSpecialization}`,
-      "Planning environment, workflow, or infrastructure changes directly in the selected project."
+    this.pushDetailedEvent(run.id, "worker", "status", `Executing via ${agentType} pipeline.`, [
+      brief
     ]);
     await this.persist();
 
     const workspacePath = project.workspacePath;
-    const contextBundle = await this.refreshProjectContext(run.projectId, "devops-run", workspacePath);
+    const contextBundle = await this.refreshProjectContext(run.projectId, agentType, workspacePath);
     this.attachContextArtifacts(run.id, contextBundle);
     const contextInjection = this.buildContextInjection(run, contextBundle);
     const environment = this.getEnvironmentSnapshot(run.id) || await this.captureEnvironmentSnapshot(run, workspacePath);
-
-    const devopsPrompt = this._selectDevopsPrompt(devopsSpecialization, goal, contextInjection);
-
-    const devopsPlan = await this.providers.generateJson<PlanningPayload>(
-      provider,
-      model,
-      devopsPrompt,
-      JSON.stringify({
-        goal,
-        context: JSON.parse(contextInjection),
-        workspaceContext: workspacePath,
-        environment
-      })
+    const seedPlanning = normalizePlanningPayload({
+      tasks: [this.getEffectiveRunGoal(run)],
+      validation: []
+    });
+    const workspaceContext = await this.buildTaskWorkspaceContext(
+      run,
+      workspacePath,
+      contextBundle,
+      seedPlanning,
+      {
+        reason: brief,
+        focusTasks: [],
+        source: "initial"
+      }
     );
 
-    const normalizedPlanning = normalizePlanningPayload(devopsPlan);
-    this.attachArtifact(run.id, "plan", "DevOps Plan", JSON.stringify(normalizedPlanning, null, 2));
-    this.pushDetailedEvent(run.id, "planner", "decision", "DevOps plan prepared.", [
-      ...normalizedPlanning.tasks.slice(0, 6).map((task, index) => `Task ${index + 1}: ${task}`)
-    ]);
-    await this.persist();
+    this.attachArtifact(run.id, "note", "Workspace Context", workspaceContext);
 
-    await this.executeRun(run.id, {
-      reason: `Apply the requested DevOps or workflow changes (specialization: ${devopsSpecialization}).`,
-      focusTasks: normalizedPlanning.tasks.slice(0, 4),
-      source: "initial"
-    });
-  }
-
-  private _classifyDevopsGoal(goal: string): string {
-    const lower = goal.toLowerCase();
-    if (/docker|container|containeriz|dockerfile|docker-compose|compose/i.test(lower)) {
-      return "docker_deploy";
-    }
-    if (/ci.?cd|pipeline|github.?action|jenkins|gitlab.?ci|azure.?devops|travis|build.?pipeline/i.test(lower)) {
-      return "cicd";
-    }
-    if (/terraform|pulumi|cloud.?formation|infra|infrastructure|cloud.?provider|aws|azure|gcp/i.test(lower)) {
-      return "infrastructure";
-    }
-    if (/deploy|deployment|rollback|zero.?downtime|prod|production|staging/i.test(lower)) {
-      return "deploy";
-    }
-    if (/network|firewall|dns|ssl|tls|certificate|proxy|gateway|load.?balan|cors|rate.?limit/i.test(lower)) {
-      return "network";
-    }
-    return "docker_deploy";
-  }
-
-  private _selectDevopsPrompt(specialization: string, goal: string, contextInjection: string): string {
-    const prompts: Record<string, string> = {
-      docker_deploy: DEVOPS_DOCKER_PROMPT,
-      cicd: DEVOPS_CICD_PROMPT,
-      infrastructure: DEVOPS_INFRA_PROMPT,
-      deploy: DEVOPS_DEPLOY_PROMPT,
-      network: DEVOPS_NETWORK_PROMPT
+    const agentContext: import("./routing/agent-router.js").AgentContext = {
+      goal: brief,
+      projectContext: contextInjection,
+      workspaceContext: workspaceContext.slice(0, 16000),
+      fileContext: contextBundle.fileInsights.slice(0, 40).map(f => `${f.path}: ${f.purpose}`).join("\n"),
+      environmentInfo: environment ? JSON.stringify(environment) : "",
+      workspacePath
     };
-    const base = prompts[specialization] || DEVOPS_AGENT_PROMPT;
-    return `${base}\n\n---\n\nGoal: ${goal}`;
-  }
 
-  private async projectRun(runId: string): Promise<void> {
-    const run = this.requireRun(runId);
-    run.status = "running";
-    run.updatedAt = nowIso();
-    this.pushDetailedEvent(run.id, "pm", "status", "Project-context pipeline selected.", [
-      run.mode === "ask"
-        ? "Preparing a project-specific report without touching files."
-        : "Planning project-aware modifications directly in the selected workspace."
-    ]);
-    await this.persist();
+    const tools = this.createToolRegistryForRun(run);
+    const contextManager = this.getContextManager(run.id);
 
-    if (run.mode === "ask") {
-      await this.runProjectReport(runId);
+    const result = await this.agentRouter.runMultiTurn({
+      agentType,
+      provider,
+      model,
+      context: agentContext,
+      contextManager,
+      tools,
+      maxTurns: run.maxIterations * 3
+    });
+
+    this.attachArtifact(run.id, "note", "Agent Result", result.content.slice(0, 8000));
+
+    if (!result.needsToolResults) {
+      run.stage = "done";
+      run.status = "done";
+      run.updatedAt = nowIso();
+      this.pushDetailedEvent(run.id, "system", "status", `${agentType} completed its work.`, [
+        result.content.slice(0, 500)
+      ]);
+      await this.persist();
+      await this.finalizeRun(run.id);
       return;
     }
 
-    await this.runActionAgent(runId, "project_agent", "Modify the existing project according to the routed request.");
-  }
-
-  private async routerFallbackRun(runId: string): Promise<void> {
-    const run = this.requireRun(runId);
-    run.mode = "ask";
-    run.status = "running";
-    run.stage = "review";
-    run.updatedAt = nowIso();
-    this.pushDetailedEvent(run.id, "pm", "status", "Fallback pipeline selected.", [
-      "The request was ambiguous, so the system will respond conservatively with an analysis report instead of changing files."
-    ]);
-    await this.persist();
-    await this.runFallbackReport(runId);
+    await this.planExecution(run.id, {
+      reason: `Agent ${agentType} requested tool actions for: ${brief}`,
+      focusTasks: [],
+      source: "initial"
+    });
   }
 
   private async runActionAgent(
@@ -2002,14 +1767,6 @@ export class CodexCore extends EventEmitter {
 
   private async executeRun(runId: string, directive: ExecutionDirective): Promise<void> {
     await this.planExecution(runId, directive);
-  }
-
-  private async startRun(runId: string): Promise<void> {
-    const run = this.requireRun(runId);
-    this.pushDetailedEvent(run.id, "system", "log", "Legacy startRun path is no longer used.", [
-      "The router now dispatches directly to agent-specific workflows."
-    ]);
-    await this.persist();
   }
 
   private async prepareWorkspace(runId: string): Promise<void> {
