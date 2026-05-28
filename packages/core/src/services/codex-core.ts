@@ -564,7 +564,7 @@ export class CodexCore extends EventEmitter {
       artifactIds: [],
       autonomous: this.state.settings.approvalPolicy === "trusted-workspace",
       iterationCount: 0,
-      maxIterations: 3,
+      maxIterations: 10,
       tokenBudget,
       tokensUsed: 0,
       metrics: {
@@ -936,7 +936,7 @@ export class CodexCore extends EventEmitter {
       }
 
       if (typeof run.maxIterations !== "number" || run.maxIterations < 1) {
-        run.maxIterations = 3;
+        run.maxIterations = 10;
         dirty = true;
       }
 
@@ -1055,9 +1055,9 @@ export class CodexCore extends EventEmitter {
     run.status = "running";
     run.stage = "intake";
     run.updatedAt = nowIso();
-    this.pushDetailedEvent(run.id, "pm", "status", "Reviewing the request and selecting the best agent pipeline.", [
-      `Goal: ${summarizeIntent(run.goal)}`
-    ]);
+    // this.pushDetailedEvent(run.id, "pm", "status", "Reviewing the request and selecting the best agent pipeline.", [
+    //   `Goal: ${summarizeIntent(run.goal)}`
+    // ]);
     await this.persist();
     try {
       await this.captureEnvironmentSnapshot(run, project.workspacePath);
@@ -1162,14 +1162,14 @@ export class CodexCore extends EventEmitter {
       run.updatedAt = nowIso();
       this.attachArtifact(run.id, "plan", "Intent Routing", JSON.stringify(userIntent, null, 2));
       this.attachArtifact(run.id, "note", "Agent Brief", agentBrief);
-      this.pushDetailedEvent(run.id, "pm", "decision", "Intent routing completed.", [
-        `Intent: ${userIntent.intent}`,
-        `Agent: ${agent}`,
-        `Mode: ${run.mode}`,
-        userIntent.reasoning ? `Why: ${userIntent.reasoning}` : null,
-        `Confidence: ${Math.round(Math.min(Math.max(userIntent.confidence, 0), 1) * 100)}%`,
-        `Brief: ${summarizeIntent(agentBrief)}`
-      ]);
+      // this.pushDetailedEvent(run.id, "pm", "decision", "Intent routing completed.", [
+      //   `Intent: ${userIntent.intent}`,
+      //   `Agent: ${agent}`,
+      //   `Mode: ${run.mode}`,
+      //   userIntent.reasoning ? `Why: ${userIntent.reasoning}` : null,
+      //   `Confidence: ${Math.round(Math.min(Math.max(userIntent.confidence, 0), 1) * 100)}%`,
+      //   `Brief: ${summarizeIntent(agentBrief)}`
+      // ]);
       await this.persist();
 
       const normalizedIntent = userIntent.intent.toLowerCase();
@@ -1201,9 +1201,9 @@ export class CodexCore extends EventEmitter {
         return;
       }
 
-      this.pushDetailedEvent(run.id, "system", "goal", "", [
-        userIntent.user_message
-      ]);
+      // this.pushDetailedEvent(run.id, "system", "goal", "", [
+      //   userIntent.user_message
+      // ]);
 
       await this.routeAndExecuteAgent(run.id, agent as import("./routing/agent-router.js").AgentType, userIntent.intent, userIntent.next_action.prompt || userIntent.user_message || run.goal);
     } catch (error) {
@@ -1263,14 +1263,46 @@ export class CodexCore extends EventEmitter {
     const tools = this.createToolRegistryForRun(run);
     const contextManager = this.getContextManager(run.id);
     contextManager.addMessages([{role: "user",content: brief}]);
-    const result = await this.agentRouter.runMultiTurn({
+    // const result = await this.agentRouter.runMultiTurn({
+    //   agentType,
+    //   provider,
+    //   model,
+    //   context: agentContext,
+    //   contextManager,
+    //   tools,
+    //   maxTurns: run.maxIterations * 10
+    // });
+
+    let streamedText = "";
+    let lastEmit = 0;
+    const streamEventId = createId("event");
+    const result = await this.agentRouter.runMultiTurnStreaming({
       agentType,
       provider,
       model,
       context: agentContext,
       contextManager,
       tools,
-      maxTurns: run.maxIterations * 3
+      maxTurns: run.maxIterations * 10,
+      onChunk: (chunk) => {
+        // console.log(chunk);
+        streamedText += chunk;
+
+        const now = Date.now();
+
+        if (now - lastEmit > 50) {
+          lastEmit = now;
+
+          this.emit("event", {...{
+            id: streamEventId,
+            runId: run.id,
+            timestamp: nowIso(),
+            source: "worker",
+            kind: "stream",
+            message: streamedText
+          }});
+        }
+      },
     });
 
     this.attachArtifact(run.id, "note", "Agent Result", result.content.slice(0, 8000));

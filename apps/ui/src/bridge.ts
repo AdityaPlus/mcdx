@@ -232,7 +232,7 @@ function createMockApi(): DesktopApi {
         artifactIds: [],
         autonomous: true,
         iterationCount: 0,
-        maxIterations: 3,
+        maxIterations: 10,
         tokenBudget: snapshot.settings.maxRunTokenBudget || 1_000_000,
         tokensUsed: 0,
         metrics: {
@@ -277,7 +277,7 @@ function createMockApi(): DesktopApi {
         artifactIds: [],
         autonomous: true,
         iterationCount: 0,
-        maxIterations: 3,
+        maxIterations: 10,
         tokenBudget: snapshot.settings.maxRunTokenBudget || 1_000_000,
         tokensUsed: 0,
         metrics: {

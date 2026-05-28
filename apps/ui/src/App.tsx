@@ -1077,28 +1077,42 @@ export default function App() {
                 {visibleTimelineEvents.map((event) => (
                   <RunEventCard key={event.id} event={event} run={runs.find((run) => run.id === event.runId)} />
                 ))}
-                {/* {hasActiveRun ? (
-                  <article className="run-event-card run-event-loading">
-                    <div className="run-event-rail">
-                      <span className="run-event-icon run-event-icon-active">
-                        <ClockIcon />
-                      </span>
-                    </div>
-                    <div className="run-event-main">
-                      <header className="run-event-header">
-                        <div>
-                          <span className="run-event-kicker">System</span>
-                          <strong>Listening for the next event</strong>
-                        </div>
-                      </header>
-                    <div className="typing-indicator">
+                {hasActiveRun ? (
+                  // <article className="run-event-card run-event-loading">
+                  //   <div className="run-event-rail">
+                  //     <span className="run-event-icon run-event-icon-active">
+                  //       <ClockIcon />
+                  //     </span>
+                  //   </div>
+                  //   <div className="run-event-main">
+                  //     <header className="run-event-header">
+                  //       <div>
+                  //         <span className="run-event-kicker">System</span>
+                  //         <strong>Listening for the next event</strong>
+                  //       </div>
+                  //     </header>
+                  //     <div className="typing-indicator">
+                  //       <span />
+                  //       <span />
+                  //       <span />
+                  //     </div>
+                  //   </div>
+                  // </article>
+                  // <div className="typing-indicator">
+                  //   <span />
+                  //   <span />
+                  //   <span />
+                  // </div>
+                  <div className="thinking-indicator">
+                    <span>Thinking</span>
+
+                    <div className="thinking-dots">
                       <span />
                       <span />
                       <span />
                     </div>
-                    </div>
-                  </article>
-                ) : null} */}
+                  </div>
+                ) : null}
               </div>
             </div>
           )}
@@ -1761,10 +1775,13 @@ function RunEventCard({ event, run }: { event: RunEvent; run?: Run }) {
             {visibleDetails.map((detail, index) => (
               <li key={`${event.id}-${index}`}>{detail}</li>
             ))}
+            {hiddenDetails.map((detail, index) => (
+              <li key={`${event.id}-hidden-${index}`}>{detail}</li>
+            ))}
           </ul>
         ) : null}
 
-        {hiddenDetails.length ? (
+        {/* {hiddenDetails.length ? (
           <details className="run-event-more">
             <summary>{hiddenDetails.length} more</summary>
             <ul className="run-event-details-list">
@@ -1773,7 +1790,7 @@ function RunEventCard({ event, run }: { event: RunEvent; run?: Run }) {
               ))}
             </ul>
           </details>
-        ) : null}
+        ) : null} */}
 
         {hasDiff ? (
           <div className="run-event-code">
@@ -1781,13 +1798,13 @@ function RunEventCard({ event, run }: { event: RunEvent; run?: Run }) {
           </div>
         ) : null}
 
-        {event.kind === "stream" ? (
+        {/* {event.kind === "stream" ? (
           <div className="run-event-stream-pulse" aria-hidden="true">
             <span />
             <span />
             <span />
           </div>
-        ) : null}
+        ) : null} */}
       </div>
     </article>
   );

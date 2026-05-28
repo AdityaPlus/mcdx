@@ -859,10 +859,15 @@ svg {
 
 .run-event-main {
   min-width: 0;
-  border: 1px solid var(--line);
+  /* border: 1px solid var(--line); */
+  border-radius: 0.9rem;
+  /* background: rgba(255, 255, 255, 0.042); */
+  padding: 0.78rem 0.85rem;
+}
+
+.run-event-main-user {
   border-radius: 0.9rem;
   background: rgba(255, 255, 255, 0.042);
-  padding: 0.78rem 0.85rem;
 }
 
 .run-event-source-user .run-event-main {
@@ -1709,6 +1714,51 @@ svg {
 
 @keyframes typing {
 
+  0%,
+  80%,
+  100% {
+    opacity: 0.3;
+    transform: translateY(0);
+  }
+
+  40% {
+    opacity: 1;
+    transform: translateY(-4px);
+  }
+}
+
+.thinking-indicator {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 0;
+  font-size: 14px;
+  color: #999;
+  font-weight: 500;
+}
+
+.thinking-dots {
+  display: flex;
+  gap: 4px;
+}
+
+.thinking-dots span {
+  width: 6px;
+  height: 6px;
+  background: #999;
+  border-radius: 50%;
+  animation: thinking 1.4s infinite ease-in-out;
+}
+
+.thinking-dots span:nth-child(2) {
+  animation-delay: 0.2s;
+}
+
+.thinking-dots span:nth-child(3) {
+  animation-delay: 0.4s;
+}
+
+@keyframes thinking {
   0%,
   80%,
   100% {
