@@ -8,7 +8,7 @@ import deleteHandler from "./handlers/delete_file.js";
 import patchHandler from "./handlers/patch_file.js";
 import executeHandler from "./handlers/execute_command.js";
 import watchHandler from "./handlers/watch_command.js";
-import { getWatchHandler, stopWatchHandler as watchStatusHandler } from "./handlers/watch_status.js";
+import { getWatchHandler as watchStatusHandler, stopWatchHandler } from "./handlers/watch_status.js";
 import gitDiffHandler from "./handlers/git_diff.js";
 import gitStatusHandler from "./handlers/git_status.js";
 import gitLogHandler from "./handlers/git_log.js";
@@ -41,7 +41,7 @@ export class ToolRegistry {
     this.handlers.set("execute_command", executeHandler);
     this.handlers.set("watch_command", watchHandler);
     this.handlers.set("get_watch_status", watchStatusHandler);
-    this.handlers.set("stop_watch", watchHandler);
+    this.handlers.set("stop_watch", stopWatchHandler);
     this.handlers.set("git_diff", gitDiffHandler);
     this.handlers.set("git_status", gitStatusHandler);
     this.handlers.set("git_log", gitLogHandler);

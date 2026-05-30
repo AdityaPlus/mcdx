@@ -330,6 +330,7 @@ export interface AppSettings {
 }
 
 export interface AppState {
+  state_version?: number;
   projects: Project[];
   threads: Thread[];
   runs: Run[];

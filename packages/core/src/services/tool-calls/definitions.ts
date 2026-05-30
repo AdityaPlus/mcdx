@@ -44,6 +44,18 @@ const FILESYSTEM_TOOLS: ToolDefinition[] = [
         path: {
           type: "string",
           description: "Workspace-relative file path to read"
+        },
+        max_bytes: {
+          type: "number",
+          description: "Maximum number of bytes to read (default: 1048576). Use to limit output for large files."
+        },
+        start_line: {
+          type: "number",
+          description: "Starting line number (1-based, inclusive) for partial file reads"
+        },
+        end_line: {
+          type: "number",
+          description: "Ending line number (1-based, inclusive) for partial file reads"
         }
       },
       required: ["path"]
@@ -63,6 +75,18 @@ const FILESYSTEM_TOOLS: ToolDefinition[] = [
         content: {
           type: "string",
           description: "Full file content to write"
+        },
+        if_exists: {
+          type: "string",
+          description: "Behavior when file exists: 'error' (default), 'skip', or 'append'"
+        },
+        max_content_bytes: {
+          type: "number",
+          description: "Maximum content size in bytes (default: 5242880)"
+        },
+        create_parent_dirs: {
+          type: "boolean",
+          description: "Automatically create parent directories (default: true)"
         }
       },
       required: ["path", "content"]
@@ -79,9 +103,17 @@ const FILESYSTEM_TOOLS: ToolDefinition[] = [
           type: "string",
           description: "Directory to list (workspace-relative, defaults to root)"
         },
-        maxDepth: {
+        max_files: {
           type: "number",
-          description: "Maximum directory depth to traverse"
+          description: "Maximum number of files to display (default: 600)"
+        },
+        show_metadata: {
+          type: "boolean",
+          description: "Show file count per directory (default: false)"
+        },
+        include_empty_dirs: {
+          type: "boolean",
+          description: "Include empty directories in the tree (default: false)"
         }
       },
       required: []
@@ -105,6 +137,19 @@ const FILESYSTEM_TOOLS: ToolDefinition[] = [
         maxResults: {
           type: "number",
           description: "Maximum number of results to return"
+        },
+        ignore_case: {
+          type: "boolean",
+          description: "Case-insensitive matching (default: false)"
+        },
+        context_lines: {
+          type: "number",
+          description: "Number of context lines to show before/after each match (default: 0)"
+        },
+        exclude_patterns: {
+          type: "array",
+          items: { type: "string" },
+          description: "Patterns to exclude from search results"
         }
       },
       required: ["pattern"]
@@ -120,6 +165,14 @@ const FILESYSTEM_TOOLS: ToolDefinition[] = [
         path: {
           type: "string",
           description: "Workspace-relative file path to delete"
+        },
+        force: {
+          type: "boolean",
+          description: "Silently ignore if file doesn't exist (default: true)"
+        },
+        recursive: {
+          type: "boolean",
+          description: "Remove directories recursively (default: false)"
         }
       },
       required: ["path"]
@@ -163,6 +216,14 @@ const FILESYSTEM_TOOLS: ToolDefinition[] = [
         require_match: {
           type: "boolean",
           description: "If true (default), return an error when no matches are found. If false, return success with a message indicating no changes."
+        },
+        dry_run: {
+          type: "boolean",
+          description: "Preview changes without writing (default: false)"
+        },
+        max_replacements: {
+          type: "number",
+          description: "Maximum number of replacements allowed. Aborts if more matches found (prevents accidental mass changes)"
         }
       },
       required: ["path", "search", "replace"]
@@ -280,6 +341,10 @@ const GIT_TOOLS: ToolDefinition[] = [
         path: {
           type: "string",
           description: "Optional file path to filter commits"
+        },
+        offset: {
+          type: "number",
+          description: "Number of commits to skip (pagination, default: 0)"
         }
       },
       required: []
@@ -295,6 +360,23 @@ const GIT_TOOLS: ToolDefinition[] = [
         message: {
           type: "string",
           description: "Commit message"
+        },
+        files: {
+          type: "array",
+          items: { type: "string" },
+          description: "Specific files to stage (if omitted, stages all changes)"
+        },
+        amend: {
+          type: "boolean",
+          description: "Amend the last commit (default: false)"
+        },
+        no_verify: {
+          type: "boolean",
+          description: "Skip pre-commit and commit-msg hooks (default: false)"
+        },
+        signoff: {
+          type: "boolean",
+          description: "Add Signed-off-by line (default: false)"
         }
       },
       required: ["message"]
@@ -310,6 +392,10 @@ const GIT_TOOLS: ToolDefinition[] = [
         branchName: {
           type: "string",
           description: "Name for the new branch"
+        },
+        startPoint: {
+          type: "string",
+          description: "Branch or commit to base the new branch on (default: HEAD)"
         }
       },
       required: ["branchName"]
