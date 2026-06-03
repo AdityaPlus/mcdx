@@ -568,8 +568,9 @@ export class ProviderRegistry {
       accumulated = await this.requestChatContentWithToolsStreaming(
         provider, model, currentMessages, tools, onChunk
       );
-
+      // console.log("Accumulated: ", accumulated);
       const parsed = parseToolCallResponse(accumulated);
+      // console.log("Parsed: ", parsed);
 
       if (parsed.toolCalls.length > 0) {
         return {

@@ -29,6 +29,7 @@ export interface AgentResult {
   content: string;
   toolCalls: ToolCallRequest[];
   needsToolResults: boolean;
+  finalSummary?: string;
 }
 
 export interface AgentResultWithStream extends AgentResult {
@@ -354,8 +355,18 @@ export class AgentRouter {
     const systemPrompt = this._buildAgentPrompt({ agentType, provider, model, context });
     let messages = contextManager.getMessages();
 
+    console.log("---INIT MESSAGES CHARS---: ", JSON.stringify(messages).length);
+
     for (let turn = 0; turn < maxTurns; turn++) {
       const toolsDef = tools.getDefinitions() as unknown as Record<string, unknown>[];
+
+      // console.log(
+      //   messages.map((m, i) => ({
+      //     idx: i,
+      //     role: m.role,
+      //     chars: JSON.stringify(m).length
+      //   }))
+      // );
 
       const result = await this.providerRegistry.generateWithToolsStreaming(
         provider,
@@ -367,8 +378,39 @@ export class AgentRouter {
         onChunk
       );
 
-      if (!result.needsToolResults) {
+      if (!result.needsToolResults || !result.toolCalls || result.toolCalls.length < 1) {
         return { ...result, agentType, onChunk };
+      }
+
+      // ==========================================
+      // CRITICAL: INTERCEPT FINISH_TASK IMMEDIATELY
+      // ==========================================
+      const finishCall = result.toolCalls.find(tc => tc.name === "finish_task");
+      if (finishCall) {
+        try {
+          const args = JSON.parse(finishCall.arguments || "{}");
+          
+          // Console log for your debugging
+          console.log({ 
+            name: finishCall.name, 
+            success: args.success, 
+            summary: args.final_summary, 
+          });
+
+          // Break out of the loop and return the agent's finalized results object
+          return {
+            ...result,
+            agentType,
+            onChunk,
+            // You can attach custom properties to your returned object so the 
+            // upstream UI layer knows exactly how to render the final answer
+            finalSummary: args.final_summary || "Task completed.",
+            // success: args.success ?? false
+          };
+        } catch (e) {
+          // Fallback if the model generated invalid JSON for the tool arguments
+          console.error("Failed to parse finish_task arguments", e);
+        }
       }
 
       const toolResults = await this.executeToolCalls({
@@ -385,6 +427,9 @@ export class AgentRouter {
           content: "",
           tool_calls: [{ id: tc.id, type: "function", function: { name: tc.name, arguments: tc.arguments } }]
         });
+        const matchingResult = toolResults.find(tr => tr.tool_call_id === tc.id);
+        // console.log({ name: tc.name, args_preview: tc.arguments.length > 60 ? tc.arguments.substring(0, 60) + "..." : tc.arguments, content_chars: matchingResult?.content.length });
+        console.log({ name: tc.name, content_chars: matchingResult?.content.length });
       }
 
       for (const tr of toolResults) {
@@ -397,6 +442,7 @@ export class AgentRouter {
 
       contextManager.addMessages(toolMessages);
       messages = contextManager.getMessages();
+      console.log("Turn messages chars: ", JSON.stringify(messages).length);
     }
 
     throw new Error(`Agent ${agentType} exceeded maximum tool turns (${maxTurns})`);
@@ -408,15 +454,11 @@ export class AgentRouter {
     model: string;
     context: AgentContext;
   }): string {
-    const { agentType, provider, model, context } = params;
+    const { agentType, model, context } = params;
     const basePrompt = AGENT_PROMPTS[agentType] || AGENT_PROMPTS.router_fallback;
 
     const sections = [
       basePrompt,
-      "",
-      "# Provider",
-      `Model: ${model}`,
-      `Endpoint: ${provider.endpoint}`,
       "",
       "# Current Goal",
       context.goal,
@@ -434,20 +476,7 @@ export class AgentRouter {
       context.fileContext || "(not available)",
       "",
       "# Available Tools",
-      "You have access to these tools:",
-      "- read_file(path): Read file contents",
-      "- patch_file(path, search, replace, regex, replace_all): Apply targeted edits to existing files",
-      "- write_file(path, content): Write file contents",
-      "- list_files(directory, maxDepth): List workspace files",
-      "- search_files(pattern, path): Search file contents",
-      "- delete_file(path): Delete a file",
-      "- execute_command(command, timeoutMs): Run a shell command",
-      "- git_diff(path): Show git diff",
-      "- git_status: Show git status",
-      "- git_log(maxCount, path): Show git log",
-      "- git_commit(message): Commit changes",
-      "- git_create_branch(branchName): Create a new branch",
-      "- browser_navigate(url): Fetch web page content",
+      "Use the tool schemas supplied with this request. Read before editing, patch targeted changes, and run focused validation.",
       "",
       "# Instructions",
       "Always read files before modifying them. Keep changes focused and minimal. Prefer patch_file for small edits to existing files.",

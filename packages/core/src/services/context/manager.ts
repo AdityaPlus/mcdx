@@ -7,11 +7,13 @@ interface GenericMessage {
 import type { WorkspaceService } from "../workspace-service.js";
 import type { FileInsight, ProjectContext, ThreadMemory } from "@mcodex/shared";
 
-const CONTEXT_BUDGET_CHARS = 120_000;
-const COMPRESSION_THRESHOLD = 80_000;
+const CONTEXT_BUDGET_CHARS = 48_000;
+const COMPRESSION_THRESHOLD = 28_000;
 const MIN_CONTEXT_CHARS = 10_000;
-const SYSTEM_PROMPT_CHARS = 8_000;
+const SYSTEM_PROMPT_CHARS = 14_000;
 const MESSAGE_OVERHEAD = 150;
+const TOOL_MESSAGE_CHARS = 8_000;
+const TEXT_MESSAGE_CHARS = 12_000;
 
 // Approximate chars per token (UTF-8 average for code)
 const CHARS_PER_TOKEN = 3.5;
@@ -44,7 +46,7 @@ export class ContextWindowManager {
     this._recalcBudget();
   }
 
- addMessages(messages: Array<ChatMessage | GenericMessage>): void {
+  addMessages(messages: Array<ChatMessage | GenericMessage>): void {
     for (const msg of messages) {
       this.conversationHistory.push({
         role: msg.role as "system" | "user" | "assistant" | "tool",
@@ -57,7 +59,12 @@ export class ContextWindowManager {
   }
 
   getMessages(): ChatMessage[] {
-    return [...this.conversationHistory];
+    const compacted = this._buildHistoryMessages(
+      this.conversationHistory.map((msg) => this._compactMessage(msg)),
+      Math.max(MIN_CONTEXT_CHARS, CONTEXT_BUDGET_CHARS - SYSTEM_PROMPT_CHARS)
+    );
+
+    return this._repairToolMessageWindow(compacted);
   }
 
   getBudget(): ContextBudget {
@@ -200,7 +207,7 @@ export class ContextWindowManager {
         if (remaining > 50) {
           messages.unshift({
             role: msg.role,
-            content: content.slice(0, remaining) + "..."
+            content: this._clipMiddle(content, remaining)
           });
         }
         break;
@@ -263,6 +270,80 @@ export class ContextWindowManager {
       `Exports: ${insight.exports.slice(0, 8).join(", ")}`,
       `Related: ${insight.relatedFiles.slice(0, 6).join(", ")}`
     ].join("\n");
+  }
+
+  private _compactMessage(msg: ChatMessage): ChatMessage {
+    const compacted: ChatMessage = {
+      ...msg,
+      content: this._compactContent(msg.content || "", msg.role)
+    };
+
+    if (compacted.tool_calls?.length) {
+      compacted.tool_calls = compacted.tool_calls.map((call) => {
+        const args = call.function.arguments;
+        return {
+          ...call,
+          function: {
+            ...call.function,
+            arguments:
+              args.length > 4_000
+                ? JSON.stringify({
+                    note: "Large tool arguments omitted from repeated context after execution.",
+                    preview: this._clipMiddle(args, 2_000)
+                  })
+                : args
+          }
+        };
+      });
+    }
+
+    return compacted;
+  }
+
+  private _compactContent(content: string, role: string): string {
+    if (!content) return "";
+
+    if (role === "tool") {
+      return this._clipMiddle(content, TOOL_MESSAGE_CHARS);
+    }
+
+    if (content.length > TEXT_MESSAGE_CHARS) {
+      return this._clipMiddle(content, TEXT_MESSAGE_CHARS);
+    }
+
+    return content;
+  }
+
+  private _clipMiddle(content: string, maxChars: number): string {
+    if (content.length <= maxChars) return content;
+    if (maxChars <= 120) return content.slice(0, maxChars);
+
+    const headChars = Math.floor(maxChars * 0.62);
+    const tailChars = Math.max(80, maxChars - headChars - 96);
+    return [
+      content.slice(0, headChars).trimEnd(),
+      "",
+      `[... ${content.length - headChars - tailChars} characters omitted from repeated context ...]`,
+      "",
+      content.slice(-tailChars).trimStart()
+    ].join("\n");
+  }
+
+  private _repairToolMessageWindow(messages: ChatMessage[]): ChatMessage[] {
+    const repaired = [...messages];
+
+    while (repaired[0]?.role === "tool") {
+      repaired.shift();
+    }
+
+    if (repaired.length < this.conversationHistory.length) {
+      repaired.unshift({
+        role: "user",
+        content: `[Earlier context compressed: ${this.conversationHistory.length - repaired.length} older message(s) omitted. Keep using the current goal and the visible tool results.]`
+      });
+    }
+
+    return repaired;
   }
 
   private _buildSystemPrompt({

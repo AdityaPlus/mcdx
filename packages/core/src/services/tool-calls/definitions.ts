@@ -35,32 +35,63 @@ export interface ToolExecutionContext {
 
 const FILESYSTEM_TOOLS: ToolDefinition[] = [
   {
-    name: "read_file",
-    description:
-      "Read the full contents of a file at the given workspace-relative path. Returns file content, size, and line count. Use when you need to understand existing code before making changes.",
-    parameters: {
-      type: "object",
-      properties: {
-        path: {
-          type: "string",
-          description: "Workspace-relative file path to read"
+    "name": "analyze_file",
+    "description": "A unified tool to explore files. Use 'outline' to see a file's structure (functions, classes). Use 'search' to find specific variables or strings to get their line numbers. Use 'read' to view specific line ranges. Never try to read the entire file at once.",
+    "parameters": {
+      "type": "object",
+      "properties": {
+        "path": {
+          "type": "string",
+          "description": "The path to the file."
         },
-        max_bytes: {
-          type: "number",
-          description: "Maximum number of bytes to read (default: 1048576). Use to limit output for large files."
+        "action": {
+          "type": "string",
+          "enum": ["outline", "read", "search"],
+          "description": "The action to perform. 'outline' gets the file structure, 'read' gets specific lines, 'search' finds strings."
         },
-        start_line: {
-          type: "number",
-          description: "Starting line number (1-based, inclusive) for partial file reads"
+        "start_line": {
+          "type": "number",
+          "description": "Required if action is 'read'. The line number to start reading from."
         },
-        end_line: {
-          type: "number",
-          description: "Ending line number (1-based, inclusive) for partial file reads"
+        "end_line": {
+          "type": "number",
+          "description": "Required if action is 'read'. The line number to end reading at (max 150 lines from start)."
+        },
+        "query": {
+          "type": "string",
+          "description": "Required if action is 'search'. The string or regex to search for."
         }
       },
-      required: ["path"]
+      "required": ["path", "action"]
     }
   },
+  // {
+  //   name: "read_file",
+  //   description:
+  //     "Read the full contents of a file at the given workspace-relative path. Returns file content, size, and line count. Use when you need to understand existing code before making changes.",
+  //   parameters: {
+  //     type: "object",
+  //     properties: {
+  //       path: {
+  //         type: "string",
+  //         description: "Workspace-relative file path to read"
+  //       },
+  //       max_bytes: {
+  //         type: "number",
+  //         description: "Maximum number of bytes to read (default: 1048576). Use to limit output for large files."
+  //       },
+  //       start_line: {
+  //         type: "number",
+  //         description: "Starting line number (1-based, inclusive) for partial file reads"
+  //       },
+  //       end_line: {
+  //         type: "number",
+  //         description: "Ending line number (1-based, inclusive) for partial file reads"
+  //       }
+  //     },
+  //     required: ["path"]
+  //   }
+  // },
   {
     name: "write_file",
     description:
@@ -445,11 +476,33 @@ const BROWSER_TOOLS: ToolDefinition[] = [
   }
 ];
 
+const FINISH_TASK_TOOLS: ToolDefinition[] = [
+  {
+    "name": "finish_task",
+    "description": "Call this tool IMMEDIATELY when you have achieved the user's goal, found the answer, or if you realize you cannot complete the task. This stops the execution loop.",
+    "parameters": {
+      "type": "object",
+      "properties": {
+        "success": {
+          "type": "boolean",
+          "description": "True if the task was completed successfully, false if you are stuck."
+        },
+        "final_summary": {
+          "type": "string",
+          "description": "A detailed explanation of what you did, the answer, or why you failed."
+        }
+      },
+      "required": ["success", "final_summary"]
+    }
+  }
+];
+
 export const ALL_TOOLS: ToolDefinition[] = [
   ...FILESYSTEM_TOOLS,
   ...EXECUTION_TOOLS,
   ...GIT_TOOLS,
-  ...BROWSER_TOOLS
+  ...BROWSER_TOOLS,
+  ...FINISH_TASK_TOOLS
 ];
 
 export const TOOL_DEFINITIONS_BY_CATEGORY: Record<
@@ -459,5 +512,6 @@ export const TOOL_DEFINITIONS_BY_CATEGORY: Record<
   filesystem: FILESYSTEM_TOOLS,
   execution: EXECUTION_TOOLS,
   git: GIT_TOOLS,
-  browser: BROWSER_TOOLS
+  browser: BROWSER_TOOLS,
+  finish_task: FINISH_TASK_TOOLS
 };

@@ -1,6 +1,7 @@
 import type { CodexCore } from "../codex-core.js";
 import type { ToolDefinition, ToolHandler, ToolExecutionContext } from "./definitions.js";
-import readHandler from "./handlers/read_file.js";
+// import readHandler from "./handlers/read_file.js";
+import readHandler from "./handlers/analyze_file.js";
 import writeHandler from "./handlers/write_file.js";
 import listFilesHandler from "./handlers/list_files.js";
 import searchHandler from "./handlers/search_files.js";
@@ -17,6 +18,7 @@ import gitCreateBranchHandler from "./handlers/git_create_branch.js";
 import browserNavigateHandler, { setBrowserService as setNavigateService } from "./handlers/browser_navigate.js";
 import browserEvaluateHandler, { setBrowserService as setEvaluateService } from "./handlers/browser_evaluate.js";
 import browserScreenshotHandler, { setBrowserScreenshotService } from "./handlers/browser_screenshot.js";
+import finishTaskHandler from "./handlers/finish_task.js";
 import { ALL_TOOLS, TOOL_DEFINITIONS_BY_CATEGORY } from "./definitions.js";
 
 export { ALL_TOOLS, TOOL_DEFINITIONS_BY_CATEGORY };
@@ -32,7 +34,8 @@ export class ToolRegistry {
   }
 
   private _registerDefaults(): void {
-    this.handlers.set("read_file", readHandler);
+    // this.handlers.set("read_file", readHandler);
+    this.handlers.set("analyze_file", readHandler);
     this.handlers.set("write_file", writeHandler);
     this.handlers.set("list_files", listFilesHandler);
     this.handlers.set("search_files", searchHandler);
@@ -50,6 +53,7 @@ export class ToolRegistry {
     this.handlers.set("browser_navigate", browserNavigateHandler);
     this.handlers.set("browser_evaluate", browserEvaluateHandler);
     this.handlers.set("browser_screenshot", browserScreenshotHandler);
+    this.handlers.set("finish_task", finishTaskHandler);
   }
 
   registerTool(name: string, handler: ToolHandler): void {

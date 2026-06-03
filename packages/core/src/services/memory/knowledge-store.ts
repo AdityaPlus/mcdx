@@ -102,7 +102,9 @@ export interface KnowledgeResult {
 export class KnowledgeStore {
   private readonly dataDir: string;
   private readonly knowledgeFile: string;
+  private readonly knowledgeTextFile: string;
   private memoryFile: string;
+  private memoryTextFile: string;
 
   private knowledge: HistoricalKnowledgeEntry[] = [];
   private memories: ThreadMemory[] = [];
@@ -110,7 +112,9 @@ export class KnowledgeStore {
   constructor(dataDir: string) {
     this.dataDir = dataDir;
     this.knowledgeFile = path.join(dataDir, "knowledge.json");
+    this.knowledgeTextFile = path.join(dataDir, "knowledge.txt");
     this.memoryFile = path.join(dataDir, "thread-memory.json");
+    this.memoryTextFile = path.join(dataDir, "thread-memory.txt");
   }
 
   async load(): Promise<void> {
@@ -135,6 +139,8 @@ export class KnowledgeStore {
     await mkdir(this.dataDir, { recursive: true });
     await writeFile(this.knowledgeFile, JSON.stringify(this.knowledge, null, 2), "utf8");
     await writeFile(this.memoryFile, JSON.stringify(this.memories, null, 2), "utf8");
+    await writeFile(this.knowledgeTextFile, formatKnowledgeText(this.knowledge), "utf8");
+    await writeFile(this.memoryTextFile, formatMemoryText(this.memories), "utf8");
   }
 
   async storeKnowledge(entry: Omit<HistoricalKnowledgeEntry, "id" | "createdAt" | "updatedAt">): Promise<HistoricalKnowledgeEntry> {
@@ -293,4 +299,55 @@ export class KnowledgeStore {
     this.memories = this.memories.filter((m) => m.projectId !== projectId);
     await this.save();
   }
+}
+
+function formatKnowledgeText(entries: HistoricalKnowledgeEntry[]): string {
+  if (entries.length === 0) {
+    return "Historical Knowledge\nnone\n";
+  }
+
+  return [
+    "Historical Knowledge",
+    ...entries.map((entry) => [
+      "",
+      `Goal: ${clipText(entry.goal, 240)}`,
+      `Summary: ${clipText(entry.summary, 360)}`,
+      `Triggers: ${compactTextList(entry.triggers, 12)}`,
+      `Patterns: ${compactTextList(entry.solutionPatterns, 8)}`,
+      `Changed files: ${compactTextList(entry.changedFiles, 12)}`,
+      `Successful commands: ${compactTextList(entry.successfulCommands, 6)}`,
+      `Updated: ${entry.updatedAt}`
+    ].join("\n"))
+  ].join("\n");
+}
+
+function formatMemoryText(memories: ThreadMemory[]): string {
+  if (memories.length === 0) {
+    return "Thread Memory\nnone\n";
+  }
+
+  return [
+    "Thread Memory",
+    ...memories.map((memory) => [
+      "",
+      `Thread: ${memory.threadId}`,
+      `Project: ${memory.projectId}`,
+      `Recent goals: ${compactTextList(memory.recentGoals.slice(-10), 10)}`,
+      `Intent history: ${compactTextList(memory.intentHistory.slice(-12), 12)}`,
+      `Updated: ${memory.updatedAt}`
+    ].join("\n"))
+  ].join("\n");
+}
+
+function compactTextList(items: string[], limit: number): string {
+  const normalized = items.map((item) => clipText(item, 180)).filter(Boolean);
+  if (normalized.length === 0) return "none";
+  if (normalized.length <= limit) return normalized.join(", ");
+  return `${normalized.slice(0, limit).join(", ")}, +${normalized.length - limit} more`;
+}
+
+function clipText(value: string, maxChars: number): string {
+  const normalized = value.replace(/\s+/g, " ").trim();
+  if (normalized.length <= maxChars) return normalized;
+  return `${normalized.slice(0, Math.max(0, maxChars - 3)).trimEnd()}...`;
 }

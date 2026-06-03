@@ -74,7 +74,7 @@ export class WorkspaceService {
     const normalizedFiles = Array.from(
       new Set(files.map((file) => normalizeRelativePath(file)).filter(Boolean))
     );
-    const contentLimit = options?.contentLimit ?? 6000;
+    // const contentLimit = options?.contentLimit ?? 6000;
     const includeTree = options?.includeTree ?? true;
     const treeLimit = options?.treeLimit ?? 160;
     const allFiles = includeTree ? await this.listFiles(workspacePath, Math.max(treeLimit, normalizedFiles.length)) : [];
@@ -87,14 +87,14 @@ export class WorkspaceService {
       includeTree && allFiles.length > treeLimit ? `- ... ${allFiles.length - treeLimit} more files omitted` : ""
     ].filter(Boolean);
 
-    for (const file of normalizedFiles) {
-      const content = await this.readWorkspaceFileIfExists(workspacePath, file);
-      parts.push(
-        "",
-        `File: ${file}`,
-        content === null ? "[Unable to read text content]" : ["```", content.slice(0, contentLimit), "```"].join("\n")
-      );
-    }
+    // for (const file of normalizedFiles) {
+    //   const content = await this.readWorkspaceFileIfExists(workspacePath, file);
+    //   parts.push(
+    //     "",
+    //     `File: ${file}`,
+    //     content === null ? "[Unable to read text content]" : ["```", content.slice(0, contentLimit), "```"].join("\n")
+    //   );
+    // }
 
     return parts.join("\n");
   }

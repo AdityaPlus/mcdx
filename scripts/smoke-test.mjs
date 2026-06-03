@@ -194,12 +194,12 @@ function buildModelResponse(system, user) {
   }
 
   if (system.includes("Generate exactly one file")) {
-    const payload = JSON.parse(user);
-    if (payload.file.path === "src/calculator.js") {
+    const filePath = readRequestedFilePath(user);
+    if (filePath === "src/calculator.js") {
       return "export function calculate(left, operator, right) {\n  if (operator === '+') return left + right;\n  if (operator === '-') return left - right;\n  if (operator === '*') return left * right;\n  if (operator === '/') return right === 0 ? Number.NaN : left / right;\n  throw new Error(`Unsupported operator: ${operator}`);\n}\n";
     }
 
-    if (payload.file.path === "index.html") {
+    if (filePath === "index.html") {
       return "<!doctype html>\n<html><head><title>Smoke Calculator</title></head><body><main id=\"app\">Calculator ready</main><script type=\"module\" src=\"./src/calculator.js\"></script></body></html>\n";
     }
 
@@ -207,6 +207,20 @@ function buildModelResponse(system, user) {
   }
 
   return "{}";
+}
+
+function readRequestedFilePath(userPrompt) {
+  try {
+    const payload = JSON.parse(userPrompt);
+    if (payload?.file?.path) {
+      return payload.file.path;
+    }
+  } catch {
+    // Plain-text prompts are expected after context compaction.
+  }
+
+  const fileSection = userPrompt.match(/^# File\s+([\s\S]*?)(?:\n# |\s*$)/m)?.[1] ?? "";
+  return fileSection.match(/^path:\s*(.+)$/m)?.[1]?.trim() ?? "";
 }
 
 function sendJson(response, payload) {
