@@ -108,31 +108,12 @@ export class AgentRouter {
     tools: ToolRegistry;
     maxTurns?: number;
   }): Promise<AgentResult> {
-    const { agentType, provider, model, context, contextManager, tools, maxTurns = 20 } = params;
-
-    const systemPrompt = this._buildAgentPrompt({ agentType, provider, model, context });
-    const messages = contextManager.getMessages();
-    const toolsDef = tools.getDefinitions() as unknown as Record<string, unknown>[];
-
-    const result = await this.providerRegistry.generateWithTools(
-      provider,
-      model,
-      systemPrompt,
-      messages,
-      toolsDef,
-      maxTurns
-    );
-
-    if (result.needsToolResults) {
-      this.storeMemory("mem_" + Date.now(), `Agent ${agentType} requested ${result.toolCalls.length} tool call(s)`);
-    }
-
-    return { ...result, agentType };
+    return this.runMultiTurn(params);
   }
 
-  /**
-   * Streaming variant of route that yields chunks in real-time.
-   */
+ /**
+    * Streaming variant of route that yields chunks in real-time.
+    */
   async routeStreaming(params: {
     agentType: AgentType;
     provider: ProviderProfile;
@@ -143,27 +124,27 @@ export class AgentRouter {
     maxTurns?: number;
     onChunk: (chunk: string) => void;
   }): Promise<AgentResultWithStream> {
-    const { agentType, provider, model, context, contextManager, tools, maxTurns = 20, onChunk } = params;
+    const result = await this.runMultiTurnStreaming(params);
 
-    const systemPrompt = this._buildAgentPrompt({ agentType, provider, model, context });
-    const messages = contextManager.getMessages();
-    const toolsDef = tools.getDefinitions() as unknown as Record<string, unknown>[];
-
-    const result = await this.providerRegistry.generateWithToolsStreaming(
-      provider,
-      model,
-      systemPrompt,
-      messages,
-      toolsDef,
-      maxTurns,
-      onChunk
-    );
-
-    if (result.needsToolResults) {
-      this.storeMemory("mem_" + Date.now(), `Agent ${agentType} requested ${result.toolCalls.length} tool call(s)`);
+    // Preserve finish_task handling from original routeStreaming
+    if (result.needsToolResults && result.toolCalls?.length) {
+      const finishCall = result.toolCalls.find(tc => tc.name === "finish_task");
+      if (finishCall) {
+        try {
+          const args = JSON.parse(finishCall.arguments || "{}");
+          return {
+            ...result,
+            agentType: params.agentType,
+            onChunk: params.onChunk,
+            finalSummary: args.final_summary || "Task completed.",
+          };
+        } catch (e) {
+          console.error("Failed to parse finish_task arguments", e);
+        }
+      }
     }
 
-    return { ...result, agentType, onChunk };
+    return result;
   }
 
   async executeToolCalls(params: {
@@ -289,8 +270,11 @@ export class AgentRouter {
 
     const systemPrompt = this._buildAgentPrompt({ agentType, provider, model, context });
     let messages = contextManager.getMessages();
+    let checkpointBoundary = 0;
+    let turnCount = 0;
 
     for (let turn = 0; turn < maxTurns; turn++) {
+      turnCount++;
       const toolsDef = tools.getDefinitions() as unknown as Record<string, unknown>[];
 
       const result = await this.providerRegistry.generateWithTools(
@@ -331,6 +315,16 @@ export class AgentRouter {
       }
 
       contextManager.addMessages(toolMessages);
+      
+      // Automatic checkpoint every 10 turns
+      if (turnCount > 0 && turnCount % 10 === 0 && checkpointBoundary === 0) {
+        checkpointBoundary = turnCount;
+        const checkpoint = contextManager.checkpointAndEvict(checkpointBoundary);
+        if (checkpoint) {
+          checkpointBoundary = turnCount;
+        }
+      }
+      
       messages = contextManager.getMessages();
     }
 
@@ -340,7 +334,7 @@ export class AgentRouter {
   /**
    * Streaming variant of runMultiTurn that yields chunks in real-time.
    */
-  async runMultiTurnStreaming(params: {
+async runMultiTurnStreaming(params: {
     agentType: AgentType;
     provider: ProviderProfile;
     model: string;
@@ -354,61 +348,36 @@ export class AgentRouter {
 
     const systemPrompt = this._buildAgentPrompt({ agentType, provider, model, context });
     let messages = contextManager.getMessages();
+    let checkpointBoundary = 0;
+    let turnCount = 0;
 
-    console.log("---INIT MESSAGES CHARS---: ", JSON.stringify(messages).length);
+    console.log("INIT Message Chars:", JSON.stringify(messages).length);
+    console.log("INIT System prompt chars:", JSON.stringify(systemPrompt).length);
 
     for (let turn = 0; turn < maxTurns; turn++) {
+      turnCount++;
       const toolsDef = tools.getDefinitions() as unknown as Record<string, unknown>[];
 
-      // console.log(
-      //   messages.map((m, i) => ({
-      //     idx: i,
-      //     role: m.role,
-      //     chars: JSON.stringify(m).length
-      //   }))
-      // );
-
       const result = await this.providerRegistry.generateWithToolsStreaming(
-        provider,
-        model,
-        systemPrompt,
-        messages,
-        toolsDef,
-        1,
-        onChunk
+        provider, model, systemPrompt, messages, toolsDef, maxTurns, onChunk
       );
 
       if (!result.needsToolResults || !result.toolCalls || result.toolCalls.length < 1) {
         return { ...result, agentType, onChunk };
       }
 
-      // ==========================================
-      // CRITICAL: INTERCEPT FINISH_TASK IMMEDIATELY
-      // ==========================================
       const finishCall = result.toolCalls.find(tc => tc.name === "finish_task");
       if (finishCall) {
         try {
           const args = JSON.parse(finishCall.arguments || "{}");
-          
-          // Console log for your debugging
-          console.log({ 
-            name: finishCall.name, 
-            success: args.success, 
-            summary: args.final_summary, 
-          });
 
-          // Break out of the loop and return the agent's finalized results object
           return {
             ...result,
             agentType,
             onChunk,
-            // You can attach custom properties to your returned object so the 
-            // upstream UI layer knows exactly how to render the final answer
             finalSummary: args.final_summary || "Task completed.",
-            // success: args.success ?? false
           };
         } catch (e) {
-          // Fallback if the model generated invalid JSON for the tool arguments
           console.error("Failed to parse finish_task arguments", e);
         }
       }
@@ -427,9 +396,6 @@ export class AgentRouter {
           content: "",
           tool_calls: [{ id: tc.id, type: "function", function: { name: tc.name, arguments: tc.arguments } }]
         });
-        const matchingResult = toolResults.find(tr => tr.tool_call_id === tc.id);
-        // console.log({ name: tc.name, args_preview: tc.arguments.length > 60 ? tc.arguments.substring(0, 60) + "..." : tc.arguments, content_chars: matchingResult?.content.length });
-        console.log({ name: tc.name, content_chars: matchingResult?.content.length });
       }
 
       for (const tr of toolResults) {
@@ -441,12 +407,19 @@ export class AgentRouter {
       }
 
       contextManager.addMessages(toolMessages);
+      
+      // Automatic checkpoint every 10 turns
+      if (turnCount > 0 && turnCount % 15 === 0 && checkpointBoundary === 0) {
+        checkpointBoundary = turnCount;
+        contextManager.checkpointAndEvict(checkpointBoundary);
+      }
+      
       messages = contextManager.getMessages();
-      console.log("Turn messages chars: ", JSON.stringify(messages).length);
+      console.log(`Turn ${turn} messages chars: ${JSON.stringify(messages).length}`);
     }
 
     throw new Error(`Agent ${agentType} exceeded maximum tool turns (${maxTurns})`);
-  }
+ }
 
   private _buildAgentPrompt(params: {
     agentType: AgentType;

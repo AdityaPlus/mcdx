@@ -1286,7 +1286,7 @@ export class CodexCore extends EventEmitter {
       context: agentContext,
       contextManager,
       tools,
-      maxTurns: run.maxIterations * 10,
+      maxTurns: run.maxIterations * 3,
       onChunk: (chunk) => {
         // console.log(chunk);
         streamedText += chunk;

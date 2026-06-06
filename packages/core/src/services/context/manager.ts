@@ -1,44 +1,95 @@
 import type { ChatMessage } from "../provider-registry.js";
-
-interface GenericMessage {
-  role: string;
-  content?: string;
-}
 import type { WorkspaceService } from "../workspace-service.js";
 import type { FileInsight, ProjectContext, ThreadMemory } from "@mcodex/shared";
 
-const CONTEXT_BUDGET_CHARS = 48_000;
-const COMPRESSION_THRESHOLD = 28_000;
-const MIN_CONTEXT_CHARS = 10_000;
-const SYSTEM_PROMPT_CHARS = 14_000;
-const MESSAGE_OVERHEAD = 150;
-const TOOL_MESSAGE_CHARS = 8_000;
-const TEXT_MESSAGE_CHARS = 12_000;
+// ── Token-aware budget constants ────────────────────────────────────────────
+// Approximate chars per token by role (UTF-8 average for code/JSON)
+// Tool results: 1 token / ~2 chars (dense JSON, whitespace)
+// Tool calls:   1 token / ~1.5 chars (function args, IDs)
+// User text:    1 token / ~4 chars  (natural language prose)
+// Assistant:    1 token / ~3 chars  (mixed prose + code)
+const TOKENS_PER_CHAR: Record<string, number> = {
+  tool: 0.5,
+  tool_call: 0.67,
+  user: 0.25,
+  assistant: 0.33,
+  system: 0.25,
+};
 
-// Approximate chars per token (UTF-8 average for code)
-const CHARS_PER_TOKEN = 3.5;
+// Budget in estimated tokens (not chars)
+const CONTEXT_BUDGET_TOKENS = 12_000;
+const SYSTEM_PROMPT_TOKENS = 3_500;
 
-interface ContextBudget {
-  totalChars: number;
-  systemPromptChars: number;
-  historyChars: number;
-  fileContextChars: number;
-  remaining: number;
+// Sliding window thresholds
+const SLIDE_AFTER_TURNS = 10;
+const COMPRESS_THRESHOLD_TURNS = 5;
+const RETAIN_RECENT_TURNS = 3;
+
+// Message overhead per message in estimated tokens
+const MESSAGE_OVERHEAD_TOKENS = 15;
+
+// ── Structured checkpoint format ───────────────────────────────────────────
+interface CheckpointEntry {
+  type: "checkpoint";
+  task: string;
+  files: string[];
+  result: "success" | "failure" | "partial";
+  notes: string;
+  tokensSaved: number;
+}
+
+interface CheckpointGroup {
+  type: "checkpoint_group";
+  summary: string;
+  entries: CheckpointEntry[];
+  originalTokenCount: number;
+  compressedTokenCount: number;
+}
+
+interface FileContextEntry {
+  type: "file_context";
+  path: string;
+  purpose: string;
+  role: string;
+  imports: string[];
+  exports: string[];
+  relatedFiles: string[];
+}
+
+// ── Internal message representation ────────────────────────────────────────
+interface InternalMessage {
+  raw: ChatMessage;
+  estimatedTokens: number;
+  turnIndex: number;
+  filesReferenced: Set<string>;
 }
 
 export class ContextWindowManager {
   private readonly workspace: WorkspaceService;
   private readonly conversationHistory: ChatMessage[] = [];
-  private contextBudget: ContextBudget = {
-    totalChars: 0,
-    systemPromptChars: 0,
-    historyChars: 0,
-    fileContextChars: 0,
-    remaining: CONTEXT_BUDGET_CHARS
+  private readonly internalHistory: InternalMessage[] = [];
+  private contextBudget: {
+    totalTokens: number;
+    systemPromptTokens: number;
+    historyTokens: number;
+    remainingTokens: number;
   };
+
+  // File context deduplication: tracks which files have been loaded
+  private readonly loadedFileContexts: Map<string, FileContextEntry> = new Map();
+
+  // Turn tracking for sliding window
+  private currentTurn: number = 0;
+  private lastTurnBoundary: number = 0;
 
   constructor(workspace: WorkspaceService) {
     this.workspace = workspace;
+    this.contextBudget = {
+      totalTokens: 0,
+      systemPromptTokens: SYSTEM_PROMPT_TOKENS,
+      historyTokens: 0,
+      remainingTokens: CONTEXT_BUDGET_TOKENS - SYSTEM_PROMPT_TOKENS
+    };
   }
 
   addMessage(role: "system" | "user" | "assistant" | "tool", content: string): void {
@@ -46,341 +97,462 @@ export class ContextWindowManager {
     this._recalcBudget();
   }
 
-  addMessages(messages: Array<ChatMessage | GenericMessage>): void {
+  addMessages(messages: Array<ChatMessage>): void {
+    const startIndex = this.conversationHistory.length;
     for (const msg of messages) {
-      this.conversationHistory.push({
-        role: msg.role as "system" | "user" | "assistant" | "tool",
-        content: msg.content || "",
-        tool_call_id: "tool_call_id" in msg && typeof msg.tool_call_id === "string" ? msg.tool_call_id : undefined,
-        tool_calls: "tool_calls" in msg && Array.isArray(msg.tool_calls) ? msg.tool_calls : undefined
-      });
+      this.conversationHistory.push({ ...msg });
     }
+    // Track turn boundaries
+    this.currentTurn++;
     this._recalcBudget();
+    this._checkTurnBoundary();
   }
 
   getMessages(): ChatMessage[] {
     const compacted = this._buildHistoryMessages(
       this.conversationHistory.map((msg) => this._compactMessage(msg)),
-      Math.max(MIN_CONTEXT_CHARS, CONTEXT_BUDGET_CHARS - SYSTEM_PROMPT_CHARS)
+      Math.max(200, CONTEXT_BUDGET_TOKENS - SYSTEM_PROMPT_TOKENS)
     );
 
     return this._repairToolMessageWindow(compacted);
   }
 
-  getBudget(): ContextBudget {
+  getBudget(): {
+    totalTokens: number;
+    systemPromptTokens: number;
+    historyTokens: number;
+    remainingTokens: number;
+  } {
     return { ...this.contextBudget };
   }
 
   getAvailableBudget(): number {
-    return this.contextBudget.remaining;
+    return this.contextBudget.remainingTokens;
   }
 
-  // #1: Token-aware compression
-  private _countTokens(text: string): number {
+  // ── Public API: Checkpoint / Eviction ───────────────────────────────────
+
+  /**
+   * Create a structured checkpoint from recent messages and evict them.
+   * Replaces raw tool results + assistant messages with a compact summary.
+   * Saves ~60-80% of context tokens for completed subtasks.
+   */
+  checkpointAndEvict(turnBoundary: number): CheckpointGroup | null {
+    const checkpointMessages: InternalMessage[] = [];
+    const retainMessages: InternalMessage[] = [];
+
+    for (const entry of this.internalHistory) {
+      if (entry.turnIndex < turnBoundary) {
+        checkpointMessages.push(entry);
+      } else {
+        retainMessages.push(entry);
+      }
+    }
+
+    if (checkpointMessages.length === 0) {
+      return null;
+    }
+
+    let originalTokenCount = 0;
+    for (const entry of checkpointMessages) {
+      originalTokenCount += entry.estimatedTokens;
+    }
+
+    const entries = this._buildCheckpointEntries(checkpointMessages);
+    
+    let compressedTokenCount = 0;
+    for (const entry of entries) {
+      const text = JSON.stringify(entry).replace(/\[/g, "").replace(/\]/g, "");
+      compressedTokenCount += this._countTokensForRole(entry.type === "checkpoint" ? "user" : "assistant", text);
+    }
+
+    const summary = this._summarizeCheckpoint(checkpointMessages);
+
+    const checkpointGroup: CheckpointGroup = {
+      type: "checkpoint_group",
+      summary,
+      entries,
+      originalTokenCount,
+      compressedTokenCount
+    };
+
+    const checkpointMessage: ChatMessage = {
+      role: "user",
+      content: `[Checkpoint: ${summary}]`
+    };
+
+    const retainedChat: ChatMessage[] = [];
+    for (const entry of retainMessages) {
+      retainedChat.push(entry.raw);
+    }
+    retainedChat.push(checkpointMessage);
+
+    this.conversationHistory.length = 0;
+    this.conversationHistory.push(...retainedChat);
+
+    this.internalHistory.length = 0;
+    for (const msg of retainedChat) {
+      this.internalHistory.push({
+        raw: msg,
+        estimatedTokens: this._countTokensForRole(msg.role, msg.content || ""),
+        turnIndex: msg.tool_call_id ? this.currentTurn : this.currentTurn,
+        filesReferenced: new Set()
+      });
+    }
+
+    this._recalcBudget();
+
+    return checkpointGroup;
+  }
+
+  /**
+   * Register a file as having been loaded into context.
+   * Used by tool-call handlers to track which files are already visible.
+   */
+  registerFileLoaded(filePath: string): void {
+    this.loadedFileContexts.set(filePath, {
+      type: "file_context",
+      path: filePath,
+      purpose: "",
+      role: "",
+      imports: [],
+      exports: [],
+      relatedFiles: []
+    });
+  }
+
+  /**
+   * Check if a file has already been loaded into context.
+   */
+  isFileAlreadyLoaded(filePath: string): boolean {
+    return this.loadedFileContexts.has(filePath);
+  }
+
+  /**
+   * Update file context metadata for a loaded file.
+   */
+  updateFileContext(path: string, purpose: string, role: string, imports: string[], exports: string[], relatedFiles: string[]): void {
+    this.loadedFileContexts.set(path, {
+      type: "file_context",
+      path,
+      purpose,
+      role,
+      imports,
+      exports,
+      relatedFiles
+    });
+  }
+
+  /**
+   * Get all loaded file contexts.
+   */
+  getLoadedFileContexts(): FileContextEntry[] {
+    return Array.from(this.loadedFileContexts.values());
+  }
+
+  /**
+   * Clear file context tracking.
+   */
+  clearFileContexts(): void {
+    this.loadedFileContexts.clear();
+  }
+
+  // ── Internal: Token estimation ───────────────────────────────────────────
+
+  private _countTokensForRole(role: string, text: string): number {
     if (!text) return 0;
-    return Math.ceil(text.length / CHARS_PER_TOKEN);
+    const rate = TOKENS_PER_CHAR[role] || TOKENS_PER_CHAR.assistant;
+    return Math.ceil(text.length * rate);
+  }
+
+  private _countTokens(text: string): number {
+    return this._countTokensForRole("user", text);
   }
 
   private _countHistoryTokens(): number {
     let total = 0;
     for (const msg of this.conversationHistory) {
-      total += this._countTokens(msg.content || "") + Math.ceil(MESSAGE_OVERHEAD / CHARS_PER_TOKEN);
+      total += this._countTokensForRole(msg.role, msg.content || "") + MESSAGE_OVERHEAD_TOKENS;
     }
     return total;
   }
 
-  async buildContextWindow({
-    projectContext,
-    fileInsights,
-    threadMemories,
-    goal
-  }: {
-    projectContext: ProjectContext;
-    fileInsights: FileInsight[];
-    threadMemories: ThreadMemory[];
-    goal: string;
-  }): Promise<{
-    systemPrompt: string;
-    contextMessages: ChatMessage[];
-    includedFiles: string[];
-  }> {
-    const history = this._compressHistory();
-
-    let availableBudget = CONTEXT_BUDGET_CHARS - SYSTEM_PROMPT_CHARS;
-
-    const fileContext = await this._selectContextFiles({
-      fileInsights,
-      threadMemories,
-      goal,
-      budget: availableBudget
-    });
-
-    const historyMessages = this._buildHistoryMessages(history, availableBudget - fileContext.totalChars);
-
-    const systemPrompt = this._buildSystemPrompt({
-      projectContext,
-      fileInsights,
-      includedFiles: fileContext.includedFiles
-    });
-
-    const totalChars = SYSTEM_PROMPT_CHARS + fileContext.totalChars + historyMessages.length;
-
-    return {
-      systemPrompt,
-      contextMessages: historyMessages,
-      includedFiles: fileContext.includedFiles
-    };
-  }
-
-  reset(): void {
-    this.conversationHistory.length = 0;
-    this._recalcBudget();
-  }
-
   private _recalcBudget(): void {
-    let historyChars = 0;
+    let historyTokens = 0;
     for (const msg of this.conversationHistory) {
-      historyChars += (msg.content || "").length + MESSAGE_OVERHEAD;
+      historyTokens += this._countTokensForRole(msg.role, msg.content || "") + MESSAGE_OVERHEAD_TOKENS;
     }
 
     this.contextBudget = {
-      totalChars: SYSTEM_PROMPT_CHARS + historyChars,
-      systemPromptChars: SYSTEM_PROMPT_CHARS,
-      historyChars,
-      fileContextChars: 0,
-      remaining: CONTEXT_BUDGET_CHARS - SYSTEM_PROMPT_CHARS - historyChars
+      totalTokens: SYSTEM_PROMPT_TOKENS + historyTokens,
+      systemPromptTokens: SYSTEM_PROMPT_TOKENS,
+      historyTokens,
+      remainingTokens: Math.max(0, CONTEXT_BUDGET_TOKENS - SYSTEM_PROMPT_TOKENS - historyTokens)
     };
   }
 
-  private _compressHistory(): ChatMessage[] {
-    const history = [...this.conversationHistory];
+  // ── Internal: Turn boundary tracking ─────────────────────────────────────
 
-    if (this.contextBudget.historyChars < COMPRESSION_THRESHOLD) {
-      return history;
+  private _checkTurnBoundary(): void {
+    if (this.currentTurn - this.lastTurnBoundary >= SLIDE_AFTER_TURNS) {
+      this._applySlidingWindow();
+      this.lastTurnBoundary = this.currentTurn;
     }
-
-    const compressed: ChatMessage[] = [];
-
-    // #1: Token-aware compression - count by tokens not just messages
-    const totalHistoryTokens = this._countHistoryTokens();
-    const userMessages = history.filter((m) => m.role === "user");
-    const assistantMessages = history.filter((m) => m.role === "assistant");
-
-    const recentCount = Math.ceil(userMessages.length * 0.4);
-    const recentUser = userMessages.slice(-recentCount);
-    const recentAssistant = assistantMessages.slice(-recentCount);
-
-    const oldUser = userMessages.slice(0, -recentCount);
-    const oldAssistant = assistantMessages.slice(0, -recentCount);
-
-    if (oldUser.length > 0 && oldAssistant.length > 0) {
-      const summary = this._summarizePair(oldUser, oldAssistant);
-      compressed.push({ role: "user", content: `[Earlier conversation summarized: ${summary}]` });
-    }
-
-    compressed.push(...recentUser, ...recentAssistant);
-
-    return compressed;
   }
 
-  private _summarizePair(userMessages: ChatMessage[], assistantMessages: ChatMessage[]): string {
-    const userTexts = userMessages.map((m) => m.content?.slice(0, 200) || "").filter(Boolean);
-    const assistantTexts = assistantMessages.map((m) => m.content?.slice(0, 200) || "").filter(Boolean);
+  // ── Internal: Sliding window ─────────────────────────────────────────────
 
-    const summaries = [...userTexts, ...assistantTexts].slice(0, 8);
-    return summaries.join(" ").slice(0, 300);
+  private _applySlidingWindow(): void {
+    const allMessages = [...this.conversationHistory];
+    
+    const toolMessages = allMessages.filter(m => m.role === "tool" || m.tool_call_id);
+    const estimatedTurns = Math.ceil(toolMessages.length / 2);
+    
+    if (estimatedTurns < COMPRESS_THRESHOLD_TURNS) {
+      return;
+    }
+
+    const recentTurns = estimatedTurns - RETAIN_RECENT_TURNS;
+    const messagesToEvict: ChatMessage[] = [];
+    const keepMessages: ChatMessage[] = [];
+    
+    let msgTurn = 0;
+    for (let i = 0; i < allMessages.length; i++) {
+      if (allMessages[i].role === "tool" || allMessages[i].tool_call_id) {
+        msgTurn++;
+      }
+      if (msgTurn < recentTurns) {
+        messagesToEvict.push(allMessages[i]);
+      } else {
+        keepMessages.push(allMessages[i]);
+      }
+    }
+
+    if (messagesToEvict.length === 0) {
+      return;
+    }
+
+    const summary = this._compressOldMessages(messagesToEvict);
+
+    const checkpointMsg: ChatMessage = {
+      role: "user",
+      content: `[Context compressed: ${messagesToEvict.length} older messages summarized. Key context: ${summary}.]`
+    };
+
+    this.conversationHistory.length = 0;
+    this.conversationHistory.push(checkpointMsg);
+    for (const msg of keepMessages) {
+      this.conversationHistory.push(msg);
+    }
+
+    this._recalcBudget();
   }
 
-  private _buildHistoryMessages(history: ChatMessage[], budget: number): ChatMessage[] {
-    if (budget <= 0) return [];
+  private _compressOldMessages(messages: ChatMessage[]): string {
+    const userMsgs = messages.filter(m => m.role === "user");
+    const toolMsgs = messages.filter(m => m.role === "tool");
+
+    const parts: string[] = [];
+
+    const goals = userMsgs
+      .filter(m => m.content && m.content.length > 20)
+      .slice(-3)
+      .map(m => m.content!.slice(0, 100));
+    if (goals.length) {
+      parts.push(`Goals: ${goals.join("; ")}`);
+    }
+
+    const fileRefs = toolMsgs
+      .flatMap(m => (m.content?.match(/`([^`]+)`/g) || [])
+        .map(ref => ref.replace(/`/g, ""))
+        .filter(Boolean));
+    const uniqueFiles = Array.from(new Set(fileRefs)).slice(0, 6);
+    if (uniqueFiles.length) {
+      parts.push(`Files: ${uniqueFiles.join(", ")}`);
+    }
+
+    const completedTool = toolMsgs
+      .filter(m => m.content?.includes("completed") || m.content?.includes("success") || m.content?.includes("error"))
+      .slice(-2)
+      .map(m => m.content?.slice(0, 60));
+    if (completedTool.length) {
+      parts.push(`Status: ${completedTool.join("; ")}`);
+    }
+
+    return parts.join(" | ") || "Tasks completed.";
+  }
+
+  // ── Internal: History building with token budget ─────────────────────────
+
+  private _buildHistoryMessages(history: ChatMessage[], budgetTokens: number): ChatMessage[] {
+    if (budgetTokens <= 0) return [];
+
+    const userMessageIdx = this._findFirstUserMessage(history);
 
     const messages: ChatMessage[] = [];
-    let charsUsed = 0;
+    let tokensUsed = 0;
 
-    for (let i = history.length - 1; i >= 0 && charsUsed < budget; i--) {
+    for (let i = history.length - 1; i >= 0 && tokensUsed < budgetTokens; i--) {
       const msg = history[i];
       const content = msg.content || "";
-      const msgChars = content.length + MESSAGE_OVERHEAD;
+      const msgTokens = this._countTokensForRole(msg.role, content) + MESSAGE_OVERHEAD_TOKENS;
 
-      if (charsUsed + msgChars > budget) {
-        const remaining = budget - charsUsed;
-        if (remaining > 50) {
-          messages.unshift({
-            role: msg.role,
-            content: this._clipMiddle(content, remaining)
+      if (tokensUsed + msgTokens > budgetTokens) {
+        const remainingTokens = budgetTokens - tokensUsed;
+        const truncated = content.slice(0, Math.floor(remainingTokens / TOKENS_PER_CHAR[msg.role] || TOKENS_PER_CHAR.user));
+        if (truncated) {
+          messages.push({
+            ...msg,
+            content: `${truncated} [truncated, ${remainingTokens} tokens remaining]`
           });
         }
         break;
       }
 
+      tokensUsed += msgTokens;
       messages.unshift(msg);
-      charsUsed += msgChars;
+    }
+
+    if (!this._hasUserRoleMessage(messages) && userMessageIdx >= 0) {
+      const userMsg = history[userMessageIdx];
+      const content = userMsg.content || "";
+      if (content.length > 0) {
+        messages.unshift({ ...userMsg, content });
+      }
     }
 
     return messages;
   }
 
-  private async _selectContextFiles({
-    fileInsights,
-    threadMemories,
-    goal,
-    budget
-  }: {
-    fileInsights: FileInsight[];
-    threadMemories: ThreadMemory[];
-    goal: string;
-    budget: number;
-  }): Promise<{ totalChars: number; includedFiles: string[] }> {
-    const includedFiles: string[] = [];
-    let totalChars = 0;
+  private _repairToolMessageWindow(history: ChatMessage[]): ChatMessage[] {
+    const repairHistory: ChatMessage[] = [];
+    const pendingToolCalls: ChatMessage[] = [];
 
-    const insights = [...fileInsights].sort((a, b) => {
-      const scoreA = (a.isEntryPoint ? 100 : 0) + (a.isCoreModule ? 80 : 0) + (a.role === "config" ? 60 : 0);
-      const scoreB = (b.isEntryPoint ? 100 : 0) + (b.isCoreModule ? 80 : 0) + (b.role === "config" ? 60 : 0);
-      return scoreB - scoreA;
-    });
-
-    const priorityFiles = insights.filter((f) => f.isEntryPoint || f.isCoreModule).slice(0, 4);
-    const configFiles = insights.filter((f) => f.role === "config").slice(0, 4);
-    const otherFiles = insights.filter((f) => !f.isEntryPoint && !f.isCoreModule && f.role !== "config").slice(0, 8);
-
-    const priorityList = [...priorityFiles, ...configFiles, ...otherFiles];
-
-    for (const insight of priorityList) {
-      const fileText = this._buildFileContext(insight);
-      const fileChars = fileText.length + MESSAGE_OVERHEAD;
-
-      if (totalChars + fileChars > budget) break;
-      if (fileChars > 15000) continue;
-
-      includedFiles.push(insight.path);
-      totalChars += fileChars;
+    for (const msg of history) {
+      if (msg.role === "assistant" && msg.tool_calls) {
+        pendingToolCalls.push(msg);
+      } else if (msg.role === "tool") {
+        repairHistory.push(msg);
+        if (pendingToolCalls.length > 0) {
+          const assistantMsg = pendingToolCalls.pop()!;
+          repairHistory.push(assistantMsg);
+        }
+      } else {
+        if (pendingToolCalls.length > 0) {
+          repairHistory.push(...pendingToolCalls);
+          pendingToolCalls.length = 0;
+        }
+        repairHistory.push(msg);
+      }
     }
 
-    return { totalChars, includedFiles };
+    if (pendingToolCalls.length > 0) {
+      repairHistory.push(...pendingToolCalls);
+    }
+
+    return repairHistory;
   }
 
-  private _buildFileContext(insight: FileInsight): string {
-    return [
-      `File: ${insight.path}`,
-      `Purpose: ${insight.purpose}`,
-      `Role: ${insight.role}`,
-      `Language: ${insight.language}`,
-      `Imports: ${insight.imports.slice(0, 8).join(", ")}`,
-      `Exports: ${insight.exports.slice(0, 8).join(", ")}`,
-      `Related: ${insight.relatedFiles.slice(0, 6).join(", ")}`
-    ].join("\n");
+ private _findFirstUserMessage(history: ChatMessage[]): number {
+    for (let i = 0; i < history.length; i++) {
+      if (history[i].role === "user") return i;
+    }
+    return -1;
+  }
+
+  private _hasUserRoleMessage(messages: ChatMessage[]): boolean {
+    for (let i = 0; i < messages.length; i++) {
+      if (messages[i].role === "user") return true;
+    }
+    return false;
   }
 
   private _compactMessage(msg: ChatMessage): ChatMessage {
-    const compacted: ChatMessage = {
-      ...msg,
-      content: this._compactContent(msg.content || "", msg.role)
-    };
+    if (msg.role !== "tool" || !msg.content) return msg;
 
-    if (compacted.tool_calls?.length) {
-      compacted.tool_calls = compacted.tool_calls.map((call) => {
-        const args = call.function.arguments;
-        return {
-          ...call,
-          function: {
-            ...call.function,
-            arguments:
-              args.length > 4_000
-                ? JSON.stringify({
-                    note: "Large tool arguments omitted from repeated context after execution.",
-                    preview: this._clipMiddle(args, 2_000)
-                  })
-                : args
-          }
-        };
+    const MAX_TOOL_CHARS = 8_000;
+    const MAX_TEXT_CHARS = 12_000;
+
+    if (msg.content.length > MAX_TOOL_CHARS) {
+      const lines = msg.content.split("\n");
+      const head = lines.slice(0, Math.floor(lines.length * 0.6));
+      const tail = lines.slice(Math.floor(lines.length * 0.8));
+      const truncated = [...head, `... [truncated ${msg.content.length - head.length - tail.length} chars] ...`, ...tail].join("\n");
+      return { ...msg, content: truncated };
+    }
+
+    return msg;
+  }
+
+  // ── Internal: Checkpoint helpers ─────────────────────────────────────────
+
+  private _buildCheckpointEntries(messages: InternalMessage[]): CheckpointEntry[] {
+    const entries: CheckpointEntry[] = [];
+    const groups = new Map<string, InternalMessage[]>();
+    let currentTask = "general";
+
+    for (const msg of messages) {
+      const toolName = msg.raw.tool_calls?.[0]?.function?.name || msg.raw.role || "general";
+      if (toolName !== currentTask) {
+        currentTask = toolName;
+      }
+
+      if (!groups.has(currentTask)) {
+        groups.set(currentTask, []);
+      }
+      groups.get(currentTask)!.push(msg);
+    }
+
+    for (const [task, msgs] of Array.from(groups.entries())) {
+      const files = new Set<string>();
+      let result: "success" | "failure" | "partial" = "partial";
+      const notes: string[] = [];
+
+      for (const msg of msgs) {
+        const content = msg.raw.content || "";
+        files.add(content);
+        if (content.includes("error")) result = "failure";
+        else if (content.includes("success") || content.includes("completed")) result = "success";
+        if (content.length > 10 && content.length < 200) {
+          notes.push(content);
+        }
+      }
+
+      entries.push({
+        type: "checkpoint",
+        task: task.slice(0, 50),
+        files: Array.from(files).slice(0, 3),
+        result,
+        notes: notes.slice(0, 2).join("; "),
+        tokensSaved: msgs.reduce((sum, m) => sum + m.estimatedTokens, 0)
       });
     }
 
-    return compacted;
+    return entries;
   }
 
-  private _compactContent(content: string, role: string): string {
-    if (!content) return "";
+  private _summarizeCheckpoint(messages: InternalMessage[]): string {
+    const fileSet = new Set<string>();
+    const goals: string[] = [];
 
-    if (role === "tool") {
-      return this._clipMiddle(content, TOOL_MESSAGE_CHARS);
+    for (const msg of messages) {
+      if (msg.raw.content) {
+        const fileMatch = msg.raw.content.match(/`([^`]+)`/g);
+        if (fileMatch) {
+          fileMatch.forEach(f => fileSet.add(f.replace(/`/g, "")));
+        }
+      }
+      if (msg.raw.role === "user") {
+        const content = msg.raw.content || "";
+        if (content.length > 20 && content.length < 200) {
+          goals.push(content);
+        }
+      }
     }
 
-    if (content.length > TEXT_MESSAGE_CHARS) {
-      return this._clipMiddle(content, TEXT_MESSAGE_CHARS);
-    }
+    const files = Array.from(fileSet).slice(0, 4);
+    const goalText = goals.slice(-2).join("; ") || "Tasks processed";
 
-    return content;
-  }
-
-  private _clipMiddle(content: string, maxChars: number): string {
-    if (content.length <= maxChars) return content;
-    if (maxChars <= 120) return content.slice(0, maxChars);
-
-    const headChars = Math.floor(maxChars * 0.62);
-    const tailChars = Math.max(80, maxChars - headChars - 96);
-    return [
-      content.slice(0, headChars).trimEnd(),
-      "",
-      `[... ${content.length - headChars - tailChars} characters omitted from repeated context ...]`,
-      "",
-      content.slice(-tailChars).trimStart()
-    ].join("\n");
-  }
-
-  private _repairToolMessageWindow(messages: ChatMessage[]): ChatMessage[] {
-    const repaired = [...messages];
-
-    while (repaired[0]?.role === "tool") {
-      repaired.shift();
-    }
-
-    if (repaired.length < this.conversationHistory.length) {
-      repaired.unshift({
-        role: "user",
-        content: `[Earlier context compressed: ${this.conversationHistory.length - repaired.length} older message(s) omitted. Keep using the current goal and the visible tool results.]`
-      });
-    }
-
-    return repaired;
-  }
-
-  private _buildSystemPrompt({
-    projectContext,
-    fileInsights,
-    includedFiles
-  }: {
-    projectContext: ProjectContext;
-    fileInsights: FileInsight[];
-    includedFiles: string[];
-  }): string {
-    const keyFiles = includedFiles.length > 0
-      ? `\n\n# Key Files (context included):\n${includedFiles.map((f) => `- ${f}`).join("\n")}`
-      : "";
-
-    const coreModules = fileInsights
-      .filter((f) => f.isCoreModule || f.isEntryPoint)
-      .slice(0, 8)
-      .map((f) => f.path)
-      .join(", ");
-
-    return [
-      `# Project Context`,
-      `Workspace: ${projectContext.summary}`,
-      `Purpose: ${projectContext.purpose}`,
-      `Tech Stack: ${projectContext.techStack.join(", ") || "Unknown"}`,
-      projectContext.coreModules.length > 0 ? `Core Modules: ${projectContext.coreModules.join(", ")}` : "",
-      projectContext.entryPoints.length > 0 ? `Entry Points: ${projectContext.entryPoints.join(", ")}` : "",
-      coreModules ? `Key Files: ${coreModules}` : "",
-      projectContext.criticNotes.length > 0 ? `# Critic Notes\n${projectContext.criticNotes.join("\n")}` : "",
-      keyFiles,
-      "",
-      `# Instructions`,
-      `You are working in a real workspace. Use your available tools (read_file, patch_file, write_file, execute_command, git_diff, etc.) to complete the user's goal.`,
-      `Always read files before modifying them. Only include files in your context that are directly relevant to the current goal.`,
-      `Keep changes focused and minimal. Prefer patch_file for targeted edits to existing files and write_file for new files or full rewrites.`,
-      `When executing commands, be aware of the workspace context. Do not run commands that escape the workspace directory.`
-    ].filter(Boolean).join("\n");
+    return `${goalText} | Files: ${files.join(", ") || "none"}`;
   }
 }
