@@ -1,8 +1,12 @@
 import type { ToolHandler } from "../definitions.js";
 import { readFile } from "node:fs/promises";
 
-const DEFAULT_MAX_BYTES = 1_048_576; // 1MB default
 const BINARY_CHECK_BYTES = 8192;
+
+// Regex patterns for the "outline" action
+const OUTLINE_REGEX = /^\s*(import|export|class|def|function|interface|type|struct|func)\b/i;
+const ARROW_FUNC_REGEX = /^\s*(export\s+)?(const|let|var)\s+\w+\s*=\s*(async\s+)?(\([^)]*\)|\w+)\s*=>/i;
+const METHOD_REGEX = /^\s*(public|private|protected|static)?\s*(async\s+)?\w+\s*\([^)]*\)\s*(:\s*[\w<>\[\]\s\|]+)?\s*\{/i;
 
 function isLikelyBinary(buffer: Buffer): boolean {
   for (let i = 0; i < Math.min(buffer.length, BINARY_CHECK_BYTES); i++) {
@@ -16,27 +20,26 @@ function isLikelyBinary(buffer: Buffer): boolean {
 }
 
 const handler: ToolHandler = async (args, context) => {
-  const { path, max_bytes, start_line, end_line } = (args as {
+  const { path, action, start_line, end_line, query, case_sensitive = false } = (args as {
     path: string;
-    max_bytes?: number;
+    action: "outline" | "read" | "read_full" | "search";
     start_line?: number;
     end_line?: number;
+    query?: string;
+    case_sensitive?: boolean;
   }) || {};
 
-  if (!path || typeof path !== "string") {
-    return { tool: "read_file", content: "Error: 'path' argument is required and must be a string.", isError: true };
+  if (!path || !action) {
+    return { tool: "read_file", content: "Error: 'path' and 'action' arguments are required.", isError: true };
   }
 
   const normalizedPath = path.replaceAll("\\", "/").replace(/^\.?\//, "");
-
-  const maxBytes = max_bytes ?? DEFAULT_MAX_BYTES;
 
   let filePath: string;
   try {
     filePath = context.workspace.resolveWorkspacePath(context.workspacePath, normalizedPath);
   } catch (e) {
-    const msg = e instanceof Error ? e.message : "Path validation failed";
-    return { tool: "read_file", content: `Error: ${msg}`, isError: true };
+    return { tool: "read_file", content: `Error: ${e instanceof Error ? e.message : "Invalid path"}`, isError: true };
   }
 
   let rawBuffer: Buffer;
@@ -47,64 +50,104 @@ const handler: ToolHandler = async (args, context) => {
   }
 
   if (isLikelyBinary(rawBuffer)) {
-    return { tool: "read_file", content: `Error: File appears to be binary (not readable as text): ${normalizedPath}`, isError: true };
+    return { tool: "read_file", content: `Error: File appears to be binary: ${normalizedPath}`, isError: true };
   }
 
-  const fileSize = rawBuffer.length;
-  let content: string;
-
-  if (fileSize > maxBytes && maxBytes > 0) {
-    content = rawBuffer.toString("utf8", 0, maxBytes);
-    const lineCount = content.split("\n").length;
-    return {
-      tool: "read_file",
-      content: [
-        `File: ${normalizedPath}`,
-        `Lines: ${lineCount} (truncated, file has ${fileSize} bytes, max_bytes=${maxBytes})`,
-        `Size: ${fileSize} bytes`,
-        `Warning: File was truncated. Use max_bytes parameter to increase the limit if needed.`,
-        "",
-        content
-      ].join("\n")
-    };
-  }
-
-  content = rawBuffer.toString("utf8");
-
-  if (start_line !== undefined || end_line !== undefined) {
-    const lines = content.split("\n");
-    const from = Math.max(1, (start_line ?? 1) - 1);
-    const to = end_line !== undefined ? Math.min(end_line, lines.length) : lines.length;
-    const sliced = lines.slice(from, to);
-
-    const byteLength = Buffer.byteLength(sliced.join("\n"), "utf8");
-    const totalLines = lines.length;
-
-    return {
-      tool: "read_file",
-      content: [
-        `File: ${normalizedPath}`,
-        `Lines: ${to - from + 1} of ${totalLines} (range: ${from}-${to})`,
-        `Size: ${byteLength} bytes (of ${fileSize} total)`,
-        "",
-        sliced.join("\n")
-      ].join("\n")
-    };
-  }
-
+  const content = rawBuffer.toString("utf8");
   const lines = content.split("\n");
-  const byteLength = Buffer.byteLength(content, "utf8");
 
-  return {
-    tool: "read_file",
-    content: [
-      `File: ${normalizedPath}`,
-      `Lines: ${lines.length}`,
-      `Size: ${byteLength} bytes`,
-      "",
-      content
-    ].join("\n")
-  };
+  // ==========================================
+  // ACTION: OUTLINE
+  // ==========================================
+  if (action === "outline") {
+    const outline: string[] = [];
+    for (let i = 0; i < lines.length; i++) {
+      const line = lines[i];
+      if (line.trim().startsWith("//") || line.trim().startsWith("/*") || line.trim().startsWith("#") || !line.trim()) {
+        continue;
+      }
+      if (OUTLINE_REGEX.test(line) || ARROW_FUNC_REGEX.test(line) || METHOD_REGEX.test(line)) {
+        outline.push(`${i + 1} | ${line.replace(/\s+/g, ' ').substring(0, 100)}`);
+      }
+    }
+    
+    if (outline.length === 0) {
+      return { tool: "read_file", content: `File: ${normalizedPath} (${lines.length} lines)\nNo standard structural elements detected.` };
+    }
+    return {
+      tool: "read_file",
+      content: [`Outline of ${normalizedPath} (${lines.length} total lines):`, "", outline.join("\n")].join("\n")
+    };
+  }
+
+  // ==========================================
+  // ACTION: READ
+  // ==========================================
+  if (action === "read") {
+    if (!start_line || !end_line) {
+      return { tool: "read_file", content: "Error: 'start_line' and 'end_line' are required for the 'read' action.", isError: true };
+    }
+    const from = Math.max(1, start_line);
+    const to = Math.min(end_line, lines.length);
+    
+    if (from > lines.length) {
+      return { tool: "read_file", content: `Error: start_line (${from}) exceeds file length (${lines.length})`, isError: true };
+    }
+
+    const sliced = lines.slice(from - 1, to).map((line, idx) => `${from + idx} | ${line}`);
+    return {
+      tool: "read_file",
+      content: [`File: ${normalizedPath}`, `Showing lines ${from} to ${to} of ${lines.length}:`, "", sliced.join("\n")].join("\n")
+    };
+  }
+
+  // ==========================================
+  // ACTION: READ_FULL
+  // ==========================================
+  if (action === "read_full") {
+    return {
+      tool: "read_file",
+      content: [
+        `File: ${normalizedPath}`,
+        `Showing entire file (${lines.length} lines):`,
+        "",
+        lines
+          .map((line, idx) => `${idx + 1} | ${line}`)
+          .join("\n")
+      ].join("\n")
+    };
+  }
+
+  // ==========================================
+  // ACTION: SEARCH
+  // ==========================================
+  if (action === "search") {
+    if (!query) {
+      return { tool: "read_file", content: "Error: 'query' is required for the 'search' action.", isError: true };
+    }
+    const matches: string[] = [];
+    const searchRegex = new RegExp(query, case_sensitive ? "g" : "gi");
+
+    for (let i = 0; i < lines.length; i++) {
+      if (searchRegex.test(lines[i])) {
+        matches.push(`${i + 1}: ${lines[i].trim()}`);
+        if (matches.length >= 50) {
+          matches.push(`... [Search truncated after 50 matches. Please use a more specific query]`);
+          break;
+        }
+      }
+    }
+    
+    if (matches.length === 0) {
+      return { tool: "read_file", content: `No matches found for "${query}" in ${normalizedPath}` };
+    }
+    return {
+      tool: "read_file",
+      content: [`Search Results for "${query}" in ${normalizedPath}:`, "", matches.join("\n")].join("\n")
+    };
+  }
+
+  return { tool: "read_file", content: `Error: Invalid action '${action}'. Must be 'outline', 'read', or 'search'.`, isError: true };
 };
 
 export default handler;

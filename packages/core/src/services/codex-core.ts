@@ -1101,114 +1101,116 @@ export class CodexCore extends EventEmitter {
           INPUT_INTENT_REVIEW_PROMPT,
           intentMessages
         );
-        // await this.routeAndExecuteAgent(run.id, "coder_agent" as import("./routing/agent-router.js").AgentType, "", rawIntent.next_action.prompt || rawIntent.user_message || run.goal);
+        await this.persist();
+        await this.routeAndExecuteAgent(run.id, "coder_agent" as import("./routing/agent-router.js").AgentType, "", rawIntent.next_action.prompt || rawIntent.user_message || run.goal);
       } else {
-        rawIntent = await this.providers.generateJson<UserIntentPayload>(
-          provider,
-          model,
-          INPUT_INTENT_REVIEW_PROMPT,
-          buildLlmPrompt([
-            ["Goal", run.goal],
-            ["Project Brief", contextInjection],
-            ["Attachment Context", attachmentContext || ""]
-          ])
-        );
-        // await this.routeAndExecuteAgent(run.id, "coder_agent" as import("./routing/agent-router.js").AgentType, "", run.goal);
+        // rawIntent = await this.providers.generateJson<UserIntentPayload>(
+        //   provider,
+        //   model,
+        //   INPUT_INTENT_REVIEW_PROMPT,
+        //   buildLlmPrompt([
+        //     ["Goal", run.goal],
+        //     ["Project Brief", contextInjection],
+        //     ["Attachment Context", attachmentContext || ""]
+        //   ])
+        // );
+        await this.persist();
+        await this.routeAndExecuteAgent(run.id, "coder_agent" as import("./routing/agent-router.js").AgentType, "", run.goal);
       }
 
-      const allowedAgents = new Set([
-        "coder_agent",
-        "debugger_agent",
-        "explainer_agent",
-        "architect_agent",
-        "review_agent",
-        "test_agent",
-        "devops_agent",
-        "project_agent",
-        "router_fallback"
-      ]);
-      const agent = allowedAgents.has(rawIntent.next_action?.agent ?? "")
-        ? rawIntent.next_action.agent
-        : "router_fallback";
-      const userIntent: UserIntentPayload = {
-        status: typeof rawIntent.status === "string" && rawIntent.status.trim().length > 0
-          ? rawIntent.status.trim()
-          : "accepted",
-        intent: typeof rawIntent.intent === "string" && rawIntent.intent.trim().length > 0
-          ? rawIntent.intent.trim()
-          : "project_query",
-        confidence: typeof rawIntent.confidence === "number" ? rawIntent.confidence : 0.5,
-        reasoning: typeof rawIntent.reasoning === "string" ? rawIntent.reasoning.trim() : "",
-        entities: {
-          language: typeof rawIntent.entities?.language === "string" ? rawIntent.entities.language.trim() : "",
-          framework: typeof rawIntent.entities?.framework === "string" ? rawIntent.entities.framework.trim() : "",
-          task: typeof rawIntent.entities?.task === "string" ? rawIntent.entities.task.trim() : "",
-          project_context: typeof rawIntent.entities?.project_context === "string"
-            ? rawIntent.entities.project_context.trim()
-            : "",
-          constraints: typeof rawIntent.entities?.constraints === "string" ? rawIntent.entities.constraints.trim() : ""
-        },
-        next_action: {
-          agent,
-          prompt:
-            typeof rawIntent.next_action?.prompt === "string" && rawIntent.next_action.prompt.trim().length > 0
-              ? rawIntent.next_action.prompt.trim()
-              : run.goal
-        },
-        user_message:
-          typeof rawIntent.user_message === "string" && rawIntent.user_message.trim().length > 0
-            ? rawIntent.user_message.trim()
-            : run.goal
-      };
-      const agentBrief = userIntent.next_action.prompt || userIntent.user_message || run.goal;
-      run.mode = this.resolveRunModeForIntent(agent, userIntent.intent, agentBrief);
-      run.updatedAt = nowIso();
-      this.attachArtifact(run.id, "plan", "Intent Routing", JSON.stringify(userIntent, null, 2));
-      this.attachArtifact(run.id, "note", "Agent Brief", agentBrief);
-      this.pushDetailedEvent(run.id, "pm", "decision", "Intent routing completed.", [
-        `Intent: ${userIntent.intent}`,
-        `Agent: ${agent}`,
-        `Mode: ${run.mode}`,
-        userIntent.reasoning ? `Why: ${userIntent.reasoning}` : null,
-        `Confidence: ${Math.round(Math.min(Math.max(userIntent.confidence, 0), 1) * 100)}%`,
-        `Brief: ${summarizeIntent(agentBrief)}`
-      ]);
-      await this.persist();
+      // const allowedAgents = new Set([
+      //   "coder_agent",
+      //   "debugger_agent",
+      //   "explainer_agent",
+      //   "architect_agent",
+      //   "review_agent",
+      //   "test_agent",
+      //   "devops_agent",
+      //   "project_agent",
+      //   "router_fallback"
+      // ]);
+      // const agent = allowedAgents.has(rawIntent.next_action?.agent ?? "")
+      //   ? rawIntent.next_action.agent
+      //   : "router_fallback";
+      // const userIntent: UserIntentPayload = {
+      //   status: typeof rawIntent.status === "string" && rawIntent.status.trim().length > 0
+      //     ? rawIntent.status.trim()
+      //     : "accepted",
+      //   intent: typeof rawIntent.intent === "string" && rawIntent.intent.trim().length > 0
+      //     ? rawIntent.intent.trim()
+      //     : "project_query",
+      //   confidence: typeof rawIntent.confidence === "number" ? rawIntent.confidence : 0.5,
+      //   reasoning: typeof rawIntent.reasoning === "string" ? rawIntent.reasoning.trim() : "",
+      //   entities: {
+      //     language: typeof rawIntent.entities?.language === "string" ? rawIntent.entities.language.trim() : "",
+      //     framework: typeof rawIntent.entities?.framework === "string" ? rawIntent.entities.framework.trim() : "",
+      //     task: typeof rawIntent.entities?.task === "string" ? rawIntent.entities.task.trim() : "",
+      //     project_context: typeof rawIntent.entities?.project_context === "string"
+      //       ? rawIntent.entities.project_context.trim()
+      //       : "",
+      //     constraints: typeof rawIntent.entities?.constraints === "string" ? rawIntent.entities.constraints.trim() : ""
+      //   },
+      //   next_action: {
+      //     agent,
+      //     prompt:
+      //       typeof rawIntent.next_action?.prompt === "string" && rawIntent.next_action.prompt.trim().length > 0
+      //         ? rawIntent.next_action.prompt.trim()
+      //         : run.goal
+      //   },
+      //   user_message:
+      //     typeof rawIntent.user_message === "string" && rawIntent.user_message.trim().length > 0
+      //       ? rawIntent.user_message.trim()
+      //       : run.goal
+      // };
+      // const agentBrief = userIntent.next_action.prompt || userIntent.user_message || run.goal;
+      // run.mode = this.resolveRunModeForIntent(agent, userIntent.intent, agentBrief);
+      // run.updatedAt = nowIso();
+      // this.attachArtifact(run.id, "plan", "Intent Routing", JSON.stringify(userIntent, null, 2));
+      // this.attachArtifact(run.id, "note", "Agent Brief", agentBrief);
+      // this.pushDetailedEvent(run.id, "pm", "decision", "Intent routing completed.", [
+      //   `Intent: ${userIntent.intent}`,
+      //   `Agent: ${agent}`,
+      //   `Mode: ${run.mode}`,
+      //   userIntent.reasoning ? `Why: ${userIntent.reasoning}` : null,
+      //   `Confidence: ${Math.round(Math.min(Math.max(userIntent.confidence, 0), 1) * 100)}%`,
+      //   `Brief: ${summarizeIntent(agentBrief)}`
+      // ]);
+      // await this.persist();
 
-      const normalizedIntent = userIntent.intent.toLowerCase();
-      const normalizedStatus = userIntent.status.toLowerCase();
-      if (normalizedIntent === "out_of_scope" || normalizedStatus.includes("reject")) {
-        await this.completeInformationalRun(
-          run.id,
-          "Router Response",
-          userIntent.user_message || "This desktop app only handles software-development requests.",
-          "Request stopped at intake.",
-          [
-            userIntent.user_message || "This desktop app only handles software-development requests.",
-            userIntent.reasoning || null
-          ]
-        );
-        return;
-      }
+      // const normalizedIntent = userIntent.intent.toLowerCase();
+      // const normalizedStatus = userIntent.status.toLowerCase();
+      // if (normalizedIntent === "out_of_scope" || normalizedStatus.includes("reject")) {
+      //   await this.completeInformationalRun(
+      //     run.id,
+      //     "Router Response",
+      //     userIntent.user_message || "This desktop app only handles software-development requests.",
+      //     "Request stopped at intake.",
+      //     [
+      //       userIntent.user_message || "This desktop app only handles software-development requests.",
+      //       userIntent.reasoning || null
+      //     ]
+      //   );
+      //   return;
+      // }
 
-      if (normalizedIntent === "greetings" && agent === "router_fallback") {
-        await this.completeInformationalRun(
-          run.id,
-          "Router Response",
-          "Hello. Ask me to build, modify, debug, review, explain, or plan software in this workspace.",
-          "Greeting handled without starting a build run.",
-          [
-            "Ready for code changes, debugging, reviews, architecture, or project analysis."
-          ]
-        );
-        return;
-      }
+      // if (normalizedIntent === "greetings" && agent === "router_fallback") {
+      //   await this.completeInformationalRun(
+      //     run.id,
+      //     "Router Response",
+      //     "Hello. Ask me to build, modify, debug, review, explain, or plan software in this workspace.",
+      //     "Greeting handled without starting a build run.",
+      //     [
+      //       "Ready for code changes, debugging, reviews, architecture, or project analysis."
+      //     ]
+      //   );
+      //   return;
+      // }
 
       // this.pushDetailedEvent(run.id, "system", "goal", "", [
       //   userIntent.user_message
       // ]);
 
-      await this.routeAndExecuteAgent(run.id, agent as import("./routing/agent-router.js").AgentType, userIntent.intent, userIntent.next_action.prompt || userIntent.user_message || run.goal);
+      // await this.routeAndExecuteAgent(run.id, agent as import("./routing/agent-router.js").AgentType, userIntent.intent, userIntent.next_action.prompt || userIntent.user_message || run.goal);
     } catch (error) {
       await this.failRun(run.id, error);
     }
@@ -1286,7 +1288,7 @@ export class CodexCore extends EventEmitter {
       context: agentContext,
       contextManager,
       tools,
-      maxTurns: run.maxIterations * 3,
+      maxTurns: run.maxIterations * 5,
       onChunk: (chunk) => {
         // console.log(chunk);
         streamedText += chunk;
@@ -1308,20 +1310,25 @@ export class CodexCore extends EventEmitter {
       },
     });
 
-    this.attachArtifact(run.id, "note", "Agent Result", result.content.slice(0, 8000));
+    this.attachArtifact(run.id, "note", "Agent Result", result.content);
+
+    this.pushDetailedEvent(run.id, "system", "log", "", [
+      `needsToolResults: ${result.needsToolResults}`,
+      `Tool Calls: ${JSON.stringify(result.toolCalls)}`,
+      `Content: ${result.content}`
+    ]);
 
     if (!result.needsToolResults) {
       run.stage = "done";
       run.status = "done";
       run.updatedAt = nowIso();
-      this.pushDetailedEvent(run.id, "system", "status", `${agentType} completed its work.`, [
-        result.content.slice(0, 500)
-      ]);
+      this.pushDetailedEvent(run.id, "system", "status", `${agentType} completed its work.`, [result.content]);
       await this.persist();
       await this.finalizeRun(run.id);
       return;
     }
 
+    await this.persist();
     await this.planExecution(run.id, {
       reason: `Agent ${agentType} requested tool actions for: ${brief}`,
       focusTasks: [],
@@ -1862,6 +1869,7 @@ export class CodexCore extends EventEmitter {
       `${contextBundle.update.changedFiles.length} changed file${contextBundle.update.changedFiles.length === 1 ? "" : "s"} detected since the last context refresh`,
       `Key files: ${compactList(contextBundle.context.keyFiles, 4)}`
     ]);
+    await this.persist();
 
     if (run.mode === "review") {
       // const reviewPayload = await this.providers.generateJson<WorkspaceReviewPayload>(
@@ -2290,13 +2298,13 @@ export class CodexCore extends EventEmitter {
     this.pushDetailedEvent(run.id, "qa", "status", "Running final validation and assembling the run summary.", [
       "Collecting workspace diff, QA command results, and completion notes."
     ]);
-    await this.persist();
 
     const diff = await this.safeCollectDiff(workspacePath);
     this.attachArtifact(run.id, "diff", "Workspace Diff", diff);
 
     const qaResults = await this.runContinuousQa(run, workspacePath);
     const failedQa = qaResults.find((entry) => !entry.result.success);
+    await this.persist();
     if (failedQa) {
       // const didQueueSelfHeal = await this.trySelfHealCommand(
       //   run,

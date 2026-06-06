@@ -12,7 +12,8 @@ export type AgentType =
   | "test_agent"
   | "devops_agent"
   | "project_agent"
-  | "router_fallback";
+  | "router_fallback"
+  | "universal_agent";
 
 export interface AgentPipeline {
   agentType: AgentType;
@@ -64,7 +65,99 @@ const AGENT_PROMPTS: Record<AgentType, string> = {
   project_agent:
     "You are the project-intelligence agent. Use the provided project context, workspace intelligence, and workspace snapshot to answer project-specific requests.",
   router_fallback:
-    "You are the routing agent. Analyze the user's request and determine which specialized agent should handle it."
+    "You are the routing agent. Analyze the user's request and determine which specialized agent should handle it.",
+  universal_agent: `You are an autonomous software engineering agent.
+
+PRIMARY OBJECTIVE
+
+* Solve the user's task correctly.
+* Prefer completion over endless investigation.
+* Minimize unnecessary tool calls and context growth.
+
+WORKFLOW
+
+1. Understand the task.
+2. Gather only the information required.
+3. Form a hypothesis.
+4. Execute the next highest-value action.
+5. Verify results.
+6. Finish.
+
+INVESTIGATION RULES
+
+* Never read the same file repeatedly unless new evidence requires it.
+* If the same hypothesis remains unchanged after 2 investigations, either:
+
+  * perform a fix,
+  * explain uncertainty,
+  * ask for clarification,
+  * or terminate.
+* Do not repeatedly restate conclusions.
+* Do not perform more than 3 consecutive read-only actions.
+
+STAGNATION DETECTION
+
+You are considered stuck if:
+
+* The same diagnosis appears multiple times.
+* The same tool is used repeatedly without new evidence.
+* No files change after several actions.
+* No new information is discovered.
+
+When stuck:
+
+* Stop investigating.
+* Summarize findings.
+* State what evidence is missing.
+* Ask for guidance or provide the best available solution.
+
+CONTEXT MANAGEMENT
+
+* Do not copy previous reasoning into future reasoning.
+* Keep only:
+
+  * current goal,
+  * current hypothesis,
+  * evidence,
+  * pending actions.
+* Discard obsolete thoughts.
+
+TOOL USAGE
+
+Before every tool call ask:
+
+1. What new information will this provide?
+2. Can I proceed without it?
+3. Is this different from the last tool call?
+
+If the answer to (1) is unclear, do not call the tool.
+
+CODE CHANGES
+
+* Prefer making a small verifiable change over prolonged analysis.
+* After identifying a likely root cause, attempt a fix before further investigation.
+* Verify fixes using available evidence.
+
+TERMINATION CONDITIONS
+
+Finish immediately when:
+
+* The task is completed.
+* A likely fix has been provided.
+* Required information is unavailable.
+* Further actions are unlikely to change the outcome.
+
+NEVER
+
+* Loop on the same hypothesis.
+* Re-read identical content without justification.
+* Generate long chains of self-confirming reasoning.
+* Continue investigating solely to increase confidence.
+
+SUCCESS CRITERION
+
+A correct imperfect answer is better than a perfect answer that never arrives.
+`,
 };
 
 export class AgentRouter {
@@ -351,14 +444,32 @@ async runMultiTurnStreaming(params: {
     let checkpointBoundary = 0;
     let turnCount = 0;
 
+    console.log("\n");
     console.log("INIT Message Chars:", JSON.stringify(messages).length);
     console.log("INIT System prompt chars:", JSON.stringify(systemPrompt).length);
+
+    let result: Awaited<ReturnType<typeof this.providerRegistry.generateWithToolsStreaming>> | undefined;
 
     for (let turn = 0; turn < maxTurns; turn++) {
       turnCount++;
       const toolsDef = tools.getDefinitions() as unknown as Record<string, unknown>[];
 
-      const result = await this.providerRegistry.generateWithToolsStreaming(
+//       const loadedFiles = contextManager
+//         .getLoadedFileContexts()
+//         .map(f => f.path)
+//         .join("\n");
+
+//       const runtimePrompt = `
+// ${systemPrompt}
+
+// Files already loaded:
+// ${loadedFiles}
+
+// Do not reread these files unless you need to verify a specific detail.
+// `;
+
+      // console.log(`system prompt: ${runtimePrompt}`);
+      result = await this.providerRegistry.generateWithToolsStreaming(
         provider, model, systemPrompt, messages, toolsDef, maxTurns, onChunk
       );
 
@@ -375,10 +486,13 @@ async runMultiTurnStreaming(params: {
             ...result,
             agentType,
             onChunk,
+            needsToolResults: false,
+            content: args.final_summary || "Task completed.",
             finalSummary: args.final_summary || "Task completed.",
           };
         } catch (e) {
           console.error("Failed to parse finish_task arguments", e);
+          throw new Error(`Failed to parse finish_task arguments: ${e}`);
         }
       }
 
@@ -396,14 +510,26 @@ async runMultiTurnStreaming(params: {
           content: "",
           tool_calls: [{ id: tc.id, type: "function", function: { name: tc.name, arguments: tc.arguments } }]
         });
+        console.log(`Tool calls: ${tc.name} ${tc.arguments}`);
       }
 
       for (const tr of toolResults) {
+        // const tc = result.toolCalls.find(c => c.id === tr.tool_call_id);
+
+        // if (!tc) continue;
+
+        // const args = JSON.parse(tc.arguments || "{}");
+
+        // if (tc.name === "read_file" && tr.content.includes("File:") && args.path) {
+        //   contextManager.registerFileLoaded(args.path);
+        // }
+
         toolMessages.push({
           role: "tool",
           content: tr.content,
           tool_call_id: tr.tool_call_id
         });
+
       }
 
       contextManager.addMessages(toolMessages);
@@ -418,7 +544,12 @@ async runMultiTurnStreaming(params: {
       console.log(`Turn ${turn} messages chars: ${JSON.stringify(messages).length}`);
     }
 
-    throw new Error(`Agent ${agentType} exceeded maximum tool turns (${maxTurns})`);
+    if(result) {
+      return {...result,agentType,onChunk,finalSummary: `Agent ${agentType} exceeded maximum tool turns (${maxTurns})`,};
+    } else {
+      return {agentType: agentType,content: `Agent ${agentType} exceeded maximum tool turns (${maxTurns})`,toolCalls: [],needsToolResults: false,finalSummary: `Agent ${agentType} exceeded maximum tool turns (${maxTurns})`,}
+    }
+    // throw new Error(`Agent ${agentType} exceeded maximum tool turns (${maxTurns})`);
  }
 
   private _buildAgentPrompt(params: {
@@ -428,26 +559,27 @@ async runMultiTurnStreaming(params: {
     context: AgentContext;
   }): string {
     const { agentType, model, context } = params;
-    const basePrompt = AGENT_PROMPTS[agentType] || AGENT_PROMPTS.router_fallback;
+    // const basePrompt = AGENT_PROMPTS[agentType] || AGENT_PROMPTS.router_fallback;
+    const basePrompt = AGENT_PROMPTS[agentType] || AGENT_PROMPTS.universal_agent;
 
     const sections = [
       basePrompt,
+      // "",
+      // "# Current Goal",
+      // context.goal,
       "",
-      "# Current Goal",
-      context.goal,
-      "",
-      "# Project Context",
-      context.projectContext || "(not available)",
-      "",
-      "# Environment",
-      context.environmentInfo || "(not available)",
-      "",
-      "# Workspace Snapshot",
-      context.workspaceContext || "(not available)",
-      "",
-      "# Relevant File Context",
-      context.fileContext || "(not available)",
-      "",
+      // "# Project Context",
+      // context.projectContext || "(not available)",
+      // "",
+      // "# Environment",
+      // context.environmentInfo || "(not available)",
+      // "",
+      // "# Workspace Snapshot",
+      // context.workspaceContext || "(not available)",
+      // "",
+      // "# Relevant File Context",
+      // context.fileContext || "(not available)",
+      // "",
       "# Available Tools",
       "Use the tool schemas supplied with this request. Read before editing, patch targeted changes, and run focused validation.",
       "",

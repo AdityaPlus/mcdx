@@ -109,12 +109,14 @@ export class ContextWindowManager {
   }
 
   getMessages(): ChatMessage[] {
-    const compacted = this._buildHistoryMessages(
-      this.conversationHistory.map((msg) => this._compactMessage(msg)),
-      Math.max(200, CONTEXT_BUDGET_TOKENS - SYSTEM_PROMPT_TOKENS)
-    );
+    // const compacted = this._buildHistoryMessages(
+    //   this.conversationHistory.map((msg) => this._compactMessage(msg)),
+    //   this.conversationHistory.map((msg) => msg),
+    //   Math.max(200, CONTEXT_BUDGET_TOKENS - SYSTEM_PROMPT_TOKENS)
+    // );
 
-    return this._repairToolMessageWindow(compacted);
+    // return this._repairToolMessageWindow(compacted);
+    return this._repairToolMessageWindow(this.conversationHistory);
   }
 
   getBudget(): {

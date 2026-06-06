@@ -35,8 +35,8 @@ export interface ToolExecutionContext {
 
 const FILESYSTEM_TOOLS: ToolDefinition[] = [
   {
-    "name": "analyze_file",
-    "description": "A unified tool to explore files. Use 'outline' to see a file's structure (functions, classes). Use 'search' to find specific variables or strings to get their line numbers. Use 'read' to view specific line ranges. Never try to read the entire file at once.",
+    "name": "read_file",
+    "description": "A unified tool to explore files. Use 'outline' to see a file's structure (functions, classes). Use 'search' to find specific variables or strings to get their line numbers. Use 'read' to view specific line ranges. Use 'read_full' to view full content from the file. When the task requires holistic understanding of the file, reading the entire file is acceptable. When the task is focused on a specific feature, symbol, error, or behavior, read only the relevant sections.",
     "parameters": {
       "type": "object",
       "properties": {
@@ -46,8 +46,8 @@ const FILESYSTEM_TOOLS: ToolDefinition[] = [
         },
         "action": {
           "type": "string",
-          "enum": ["outline", "read", "search"],
-          "description": "The action to perform. 'outline' gets the file structure, 'read' gets specific lines, 'search' finds strings."
+          "enum": ["outline", "read", "read_full", "search"],
+          "description": "The action to perform. 'outline' gets the file structure, 'read' gets specific lines, 'read_full' gets whole file content, 'search' finds strings."
         },
         "start_line": {
           "type": "number",
@@ -65,33 +65,6 @@ const FILESYSTEM_TOOLS: ToolDefinition[] = [
       "required": ["path", "action"]
     }
   },
-  // {
-  //   name: "read_file",
-  //   description:
-  //     "Read the full contents of a file at the given workspace-relative path. Returns file content, size, and line count. Use when you need to understand existing code before making changes.",
-  //   parameters: {
-  //     type: "object",
-  //     properties: {
-  //       path: {
-  //         type: "string",
-  //         description: "Workspace-relative file path to read"
-  //       },
-  //       max_bytes: {
-  //         type: "number",
-  //         description: "Maximum number of bytes to read (default: 1048576). Use to limit output for large files."
-  //       },
-  //       start_line: {
-  //         type: "number",
-  //         description: "Starting line number (1-based, inclusive) for partial file reads"
-  //       },
-  //       end_line: {
-  //         type: "number",
-  //         description: "Ending line number (1-based, inclusive) for partial file reads"
-  //       }
-  //     },
-  //     required: ["path"]
-  //   }
-  // },
   {
     name: "write_file",
     description:

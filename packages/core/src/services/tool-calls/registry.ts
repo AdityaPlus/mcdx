@@ -1,7 +1,6 @@
-import type { CodexCore } from "../codex-core.js";
+// import type { CodexCore } from "../codex-core.js";
 import type { ToolDefinition, ToolHandler, ToolExecutionContext } from "./definitions.js";
-// import readHandler from "./handlers/read_file.js";
-import readHandler from "./handlers/analyze_file.js";
+import readHandler from "./handlers/read_file.js";
 import writeHandler from "./handlers/write_file.js";
 import listFilesHandler from "./handlers/list_files.js";
 import searchHandler from "./handlers/search_files.js";
@@ -34,8 +33,7 @@ export class ToolRegistry {
   }
 
   private _registerDefaults(): void {
-    // this.handlers.set("read_file", readHandler);
-    this.handlers.set("analyze_file", readHandler);
+    this.handlers.set("read_file", readHandler);
     this.handlers.set("write_file", writeHandler);
     this.handlers.set("list_files", listFilesHandler);
     this.handlers.set("search_files", searchHandler);
