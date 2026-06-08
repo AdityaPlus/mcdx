@@ -54,6 +54,7 @@ export interface DesktopApi {
   deleteProject(projectId: string): Promise<void>;
   createThread(input: CreateThreadInput): Promise<import("@mcodex/shared").Thread>;
   createRun(input: CreateRunInput): Promise<import("@mcodex/shared").Run>;
+  cancelRun(runId: string): Promise<import("@mcodex/shared").Run>;
   retryRun(runId: string): Promise<import("@mcodex/shared").Run>;
   saveProvider(input: SaveProviderInput): Promise<import("@mcodex/shared").ProviderProfile>;
   saveSettings(input: SaveSettingsInput): Promise<Snapshot["settings"]>;
@@ -258,6 +259,38 @@ function createMockApi(): DesktopApi {
       });
       return run;
     },
+    async cancelRun(runId) {
+      const run = snapshot.runs.find((entry) => entry.id === runId);
+      if (!run) {
+        throw new Error("Run not found.");
+      }
+
+      if (run.status !== "done" && run.status !== "error" && run.status !== "cancelled") {
+        run.status = "cancelled";
+        run.stage = "cancelled";
+        run.updatedAt = now();
+        snapshot = {
+          ...snapshot,
+          runs: snapshot.runs.map((entry) => entry.id === run.id ? run : entry),
+          approvals: snapshot.approvals.map((approval) =>
+            approval.runId === run.id && approval.status === "pending"
+              ? { ...approval, status: "rejected", resolvedAt: now() }
+              : approval
+          )
+        };
+        publishSnapshot();
+        publishEvent({
+          id: `event_${Date.now()}`,
+          runId: run.id,
+          timestamp: now(),
+          source: "system",
+          kind: "status",
+          message: "Run stopped by user."
+        });
+      }
+
+      return run;
+    },
     async retryRun(runId) {
       const previousRun = snapshot.runs.find((run) => run.id === runId);
       if (!previousRun) {
@@ -426,6 +459,9 @@ function createUnavailableApi(): DesktopApi {
       throw new Error("Desktop bridge unavailable.");
     },
     async createRun() {
+      throw new Error("Desktop bridge unavailable.");
+    },
+    async cancelRun() {
       throw new Error("Desktop bridge unavailable.");
     },
     async retryRun() {

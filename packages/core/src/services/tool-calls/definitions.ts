@@ -31,6 +31,7 @@ export interface ToolExecutionContext {
   worktree: WorktreeManager;
   commandRunner: CommandRunner;
   dataDir: string;
+  abortSignal?: AbortSignal;
 }
 
 const FILESYSTEM_TOOLS: ToolDefinition[] = [

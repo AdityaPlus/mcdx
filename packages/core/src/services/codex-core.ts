@@ -249,6 +249,13 @@ type QueuedAction =
     reason: string;
   };
 
+class RunCancelledError extends Error {
+  constructor(message = "Run cancelled.") {
+    super(message);
+    this.name = "RunCancelledError";
+  }
+}
+
 export class CodexCore extends EventEmitter {
  private state = createDefaultState("");
   private readonly store: FileStateStore;
@@ -262,6 +269,7 @@ export class CodexCore extends EventEmitter {
   private terminalManager = new TerminalSessionManager();
   private browserService = new BrowserService();
   private smartRouter: SmartModelRouter | null = null;
+  private readonly activeRunControllers = new Map<string, AbortController>();
   private _dataDir = "";
   private contextCache = new Map<string, { fingerprint: string; contextBundle: ProjectContextBundle; injectedAt: number; ttlMs: number }>();
   private readonly CONTEXT_CACHE_TTL_MS = 5 * 60 * 1000;
@@ -615,11 +623,38 @@ export class CodexCore extends EventEmitter {
     
     await this.persist();
 
+    const controller = new AbortController();
+    this.activeRunControllers.set(run.id, controller);
+
     void this.providers.withStreamHandler(
       this.createProviderStreamReporter(run.id),
-      () => this.startPmRun(run.id, input.files)
+      async () => {
+        try {
+          await this.startPmRun(run.id, input.files);
+        } catch (error) {
+          if (this.isCancellationError(error) || controller.signal.aborted) {
+            await this.markRunCancelled(run.id, "Run stopped.");
+            return;
+          }
+          await this.failRun(run.id, error);
+        } finally {
+          this.activeRunControllers.delete(run.id);
+        }
+      }
     );
     return this.requireRun(run.id);
+  }
+
+  async cancelRun(runId: string): Promise<Run> {
+    const run = this.requireRun(runId);
+
+    if (this.isTerminalRun(run)) {
+      return { ...run };
+    }
+
+    this.activeRunControllers.get(runId)?.abort();
+    await this.markRunCancelled(runId, "Run stopped by user.");
+    return { ...this.requireRun(runId) };
   }
 
   async resolveApproval(input: ResolveApprovalInput): Promise<void> {
@@ -670,7 +705,7 @@ export class CodexCore extends EventEmitter {
     }
   }
 
-  private createToolRegistryForRun(run: Run): ToolRegistry {
+  private createToolRegistryForRun(run: Run, abortSignal?: AbortSignal): ToolRegistry {
     if (!this.worktree) {
       this.worktree = new WorktreeManager(this._dataDir);
     }
@@ -679,7 +714,8 @@ export class CodexCore extends EventEmitter {
       workspace: this.workspace,
       worktree: this.worktree,
       commandRunner: this.commands,
-      dataDir: this._dataDir
+      dataDir: this._dataDir,
+      abortSignal
     });
     if (this.browserService) {
       registry.wireBrowserService(this.browserService);
@@ -699,12 +735,15 @@ export class CodexCore extends EventEmitter {
   private async executeToolCalls(runId: string, toolCalls: Array<{ id: string; name: string; arguments: string }>): Promise<Array<{ tool_call_id: string; tool: string; content: string; isError: boolean }>> {
     const run = this.requireRun(runId);
     const workspacePath = this.getWorkspacePathForRun(run);
-    const tools = this.createToolRegistryForRun(run);
+    const signal = this.getRunAbortSignal(runId);
+    this.assertRunActive(runId);
+    const tools = this.createToolRegistryForRun(run, signal);
 
     const results = await this.agentRouter.executeToolCalls({
       toolCalls,
       tools,
-      context: { workspacePath }
+      context: { workspacePath },
+      signal
     });
 
     for (const result of results) {
@@ -1061,8 +1100,11 @@ export class CodexCore extends EventEmitter {
     // ]);
     await this.persist();
     try {
+      this.assertRunActive(run.id);
       await this.captureEnvironmentSnapshot(run, project.workspacePath);
+      this.assertRunActive(run.id);
       const contextBundle = await this.refreshProjectContext(run.projectId, "run-start");
+      this.assertRunActive(run.id);
       this.attachContextArtifacts(run.id, contextBundle);
       const contextInjection = this.buildContextInjection(run, contextBundle);
       const attachmentContext = await this.buildAttachmentContext(run, provider, model, files);
@@ -1212,6 +1254,10 @@ export class CodexCore extends EventEmitter {
 
       // await this.routeAndExecuteAgent(run.id, agent as import("./routing/agent-router.js").AgentType, userIntent.intent, userIntent.next_action.prompt || userIntent.user_message || run.goal);
     } catch (error) {
+      if (this.isCancellationError(error)) {
+        await this.markRunCancelled(run.id, "Run stopped.");
+        return;
+      }
       await this.failRun(run.id, error);
     }
   }
@@ -1221,11 +1267,13 @@ export class CodexCore extends EventEmitter {
     const project = this.requireProject(run.projectId);
     const provider = run.providerId ? this.requireProvider(run.providerId) : undefined;
     const model = run.model;
+    const signal = this.getRunAbortSignal(runId);
 
     if (!provider || !model) {
       throw new Error("Select a provider and model before starting an execution run.");
     }
 
+    this.assertRunActive(runId);
     run.status = "running";
     run.updatedAt = nowIso();
     this.pushDetailedEvent(run.id, "worker", "status", `Executing via ${agentType} pipeline.`, [
@@ -1235,9 +1283,11 @@ export class CodexCore extends EventEmitter {
 
     const workspacePath = project.workspacePath;
     const contextBundle = await this.refreshProjectContext(run.projectId, agentType, workspacePath);
+    this.assertRunActive(runId);
     this.attachContextArtifacts(run.id, contextBundle);
     const contextInjection = this.buildContextInjection(run, contextBundle);
     const environment = this.getEnvironmentSnapshot(run.id) || await this.captureEnvironmentSnapshot(run, workspacePath);
+    this.assertRunActive(runId);
     const seedPlanning = normalizePlanningPayload({
       tasks: [this.getEffectiveRunGoal(run)],
       validation: []
@@ -1256,6 +1306,7 @@ export class CodexCore extends EventEmitter {
 
     this.attachArtifact(run.id, "note", "Workspace Context", workspaceContext);
 
+    this.assertRunActive(runId);
     const agentContext: import("./routing/agent-router.js").AgentContext = {
       goal: brief,
       projectContext: contextInjection,
@@ -1265,7 +1316,7 @@ export class CodexCore extends EventEmitter {
       workspacePath
     };
 
-    const tools = this.createToolRegistryForRun(run);
+    const tools = this.createToolRegistryForRun(run, signal);
     const contextManager = this.getContextManager(run.id);
     contextManager.addMessages([{role: "user",content: brief}]);
     // const result = await this.agentRouter.runMultiTurn({
@@ -1289,7 +1340,11 @@ export class CodexCore extends EventEmitter {
       contextManager,
       tools,
       maxTurns: run.maxIterations * 5,
+      signal,
       onChunk: (chunk) => {
+        if (signal?.aborted) {
+          return;
+        }
         // console.log(chunk);
         streamedText += chunk;
 
@@ -1310,6 +1365,7 @@ export class CodexCore extends EventEmitter {
       },
     });
 
+    this.assertRunActive(runId);
     this.attachArtifact(run.id, "note", "Agent Result", result.content);
 
     this.pushDetailedEvent(run.id, "system", "log", "", [
@@ -1319,6 +1375,7 @@ export class CodexCore extends EventEmitter {
     ]);
 
     if (!result.needsToolResults) {
+      this.assertRunActive(runId);
       run.stage = "done";
       run.status = "done";
       run.updatedAt = nowIso();
@@ -2904,8 +2961,69 @@ export class CodexCore extends EventEmitter {
     }
   }
 
+  private getRunAbortSignal(runId: string): AbortSignal | undefined {
+    return this.activeRunControllers.get(runId)?.signal;
+  }
+
+  private assertRunActive(runId: string): void {
+    const run = this.requireRun(runId);
+    const signal = this.getRunAbortSignal(runId);
+
+    if (run.status === "cancelled" || signal?.aborted) {
+      throw new RunCancelledError();
+    }
+  }
+
+  private isTerminalRun(run: Run): boolean {
+    return run.status === "done" || run.status === "error" || run.status === "cancelled";
+  }
+
+  private isCancellationError(error: unknown): boolean {
+    if (error instanceof RunCancelledError) {
+      return true;
+    }
+
+    if (!(error instanceof Error)) {
+      return false;
+    }
+
+    return error.name === "AbortError" || /cancelled|canceled|aborted/i.test(error.message);
+  }
+
+  private async markRunCancelled(runId: string, message: string): Promise<void> {
+    const run = this.requireRun(runId);
+
+    if (run.status === "cancelled") {
+      return;
+    }
+
+    if (run.status === "done" || run.status === "error") {
+      return;
+    }
+
+    const timestamp = nowIso();
+    run.stage = "cancelled";
+    run.status = "cancelled";
+    run.updatedAt = timestamp;
+
+    for (const approval of this.state.approvals) {
+      if (approval.runId === runId && approval.status === "pending") {
+        approval.status = "rejected";
+        approval.resolvedAt = timestamp;
+      }
+    }
+
+    this.pushDetailedEvent(run.id, "system", "status", message, []);
+    await this.persist();
+  }
+
   private async failRun(runId: string, error: unknown): Promise<void> {
     const run = this.requireRun(runId);
+    if (this.isCancellationError(error) || run.status === "cancelled") {
+      await this.markRunCancelled(runId, "Run stopped.");
+      return;
+    }
+
     const message = error instanceof Error ? error.message : "Unknown run error.";
     const details = error instanceof Error && error.stack ? `${message}\n\n${error.stack}` : message;
     run.stage = "error";

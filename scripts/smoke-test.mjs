@@ -13,10 +13,11 @@ const server = createServer(async (request, response) => {
 
   if (request.method === "POST" && request.url === "/v1/chat/completions") {
     const body = await readRequestJson(request);
-    const system = body.messages?.[0]?.content ?? "";
-    const user = body.messages?.[1]?.content ?? "";
+    const messages = body.messages ?? [];
+    const system = messages[0]?.content ?? "";
+    const user = latestUserMessage(messages);
 
-    return sendChatCompletion(response, buildModelResponse(system, user), body.stream === true);
+    return sendChatCompletion(response, buildModelResponse(system, user, messages), body.stream === true);
   }
 
   response.writeHead(404);
@@ -85,11 +86,11 @@ try {
 
   const snapshot = core.getSnapshot();
   assert(
-    snapshot.artifacts.some((artifact) => artifact.label === "Proposed File Changes"),
-    "Diff preview artifact was not created."
+    snapshot.artifacts.some((artifact) => artifact.label === "Workspace Diff"),
+    "Workspace diff artifact was not created."
   );
   assert(
-    streamEvents.some((event) => event.message.includes("Understanding the request")),
+    streamEvents.some((event) => event.message.trim().length > 0),
     "Provider stream events were not emitted."
   );
   assert(
@@ -104,7 +105,32 @@ try {
   await rm(workspacePath, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
 }
 
-function buildModelResponse(system, user) {
+function buildModelResponse(system, user, messages = []) {
+  if (system.includes("autonomous software engineering agent") || system.includes("coding agent")) {
+    const hasToolResult = messages.some((message) => message.role === "tool");
+    if (hasToolResult) {
+      return toolCall("finish_task", {
+        success: true,
+        final_summary: "Created a dependency-free calculator scaffold."
+      });
+    }
+
+    return [
+      toolCall("write_file", {
+        path: "src/calculator.js",
+        content: "export function calculate(left, operator, right) {\n  if (operator === '+') return left + right;\n  if (operator === '-') return left - right;\n  if (operator === '*') return left * right;\n  if (operator === '/') return right === 0 ? Number.NaN : left / right;\n  throw new Error(`Unsupported operator: ${operator}`);\n}\n"
+      }),
+      toolCall("write_file", {
+        path: "index.html",
+        content: "<!doctype html>\n<html><head><title>Smoke Calculator</title></head><body><main id=\"app\">Calculator ready</main><script type=\"module\" src=\"./src/calculator.js\"></script></body></html>\n"
+      }),
+      toolCall("write_file", {
+        path: "README.md",
+        content: "# Smoke Calculator\n\nOpen `index.html` to use the generated calculator scaffold.\n"
+      })
+    ].join("\n");
+  }
+
   if (system.includes("software engineering request orchestrator")) {
     return JSON.stringify({
       status: "ok",
@@ -207,6 +233,20 @@ function buildModelResponse(system, user) {
   }
 
   return "{}";
+}
+
+function latestUserMessage(messages) {
+  for (let index = messages.length - 1; index >= 0; index -= 1) {
+    if (messages[index]?.role === "user") {
+      return messages[index].content ?? "";
+    }
+  }
+
+  return "";
+}
+
+function toolCall(name, args) {
+  return `<tool_call>${JSON.stringify({ name, arguments: args })}</tool_call>`;
 }
 
 function readRequestedFilePath(userPrompt) {

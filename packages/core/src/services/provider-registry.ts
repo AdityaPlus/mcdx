@@ -503,7 +503,8 @@ export class ProviderRegistry {
     systemPrompt: string,
     messages: ChatMessage[],
     tools: Array<Record<string, unknown>>,
-    maxTurns: number
+    maxTurns: number,
+    signal?: AbortSignal
   ): Promise<{
     content: string;
     toolCalls: ToolCallRequest[];
@@ -515,7 +516,9 @@ export class ProviderRegistry {
     ];
 
     for (let turn = 0; turn < maxTurns; turn++) {
-      const content = await this.requestChatContentWithTools(provider, model, currentMessages, tools);
+      throwIfAborted(signal);
+      const content = await this.requestChatContentWithTools(provider, model, currentMessages, tools, signal);
+      throwIfAborted(signal);
 
       const parsed = parseToolCallResponse(content);
 
@@ -551,7 +554,8 @@ export class ProviderRegistry {
     messages: ChatMessage[],
     tools: Array<Record<string, unknown>>,
     maxTurns: number,
-    onChunk: (text: string) => void
+    onChunk: (text: string) => void,
+    signal?: AbortSignal
   ): Promise<{
     content: string;
     toolCalls: ToolCallRequest[];
@@ -565,9 +569,11 @@ export class ProviderRegistry {
     let accumulated = "";
 
     for (let turn = 0; turn < maxTurns; turn++) {
+      throwIfAborted(signal);
       accumulated = await this.requestChatContentWithToolsStreaming(
-        provider, model, currentMessages, tools, onChunk
+        provider, model, currentMessages, tools, onChunk, signal
       );
+      throwIfAborted(signal);
       // console.log("Accumulated: ", accumulated);
       const parsed = parseToolCallResponse(accumulated);
       // console.log("Parsed: ", parsed);
@@ -601,18 +607,19 @@ export class ProviderRegistry {
     provider: ProviderProfile,
     model: string,
     messages: ChatMessage[],
-    tools: Array<Record<string, unknown>>
+    tools: Array<Record<string, unknown>>,
+    signal?: AbortSignal
   ): Promise<string> {
     if (provider.capabilities.streaming) {
       try {
-        return await this.requestWithToolsOnce(provider, model, messages, tools, true);
+        return await this.requestWithToolsOnce(provider, model, messages, tools, true, signal);
       } catch (error) {
         if (!isLikelyUnsupportedStreamingError(error)) {
           throw error;
         }
       }
     }
-    return this.requestWithToolsOnce(provider, model, messages, tools, false);
+    return this.requestWithToolsOnce(provider, model, messages, tools, false, signal);
   }
 
   private async requestWithToolsOnce(
@@ -620,7 +627,8 @@ export class ProviderRegistry {
     model: string,
     messages: ChatMessage[],
     tools: Array<Record<string, unknown>>,
-    stream: boolean
+    stream: boolean,
+    signal?: AbortSignal
   ): Promise<string> {
     const url = new URL("chat/completions", ensureTrailingSlash(provider.endpoint));
     const body: Record<string, unknown> = {
@@ -654,7 +662,8 @@ export class ProviderRegistry {
         method: "POST",
         headers,
         body: JSON.stringify(body),
-        timeoutMs: getConfiguredTimeoutMs(CHAT_IDLE_TIMEOUT_ENV, DEFAULT_CHAT_IDLE_TIMEOUT_MS)
+        timeoutMs: getConfiguredTimeoutMs(CHAT_IDLE_TIMEOUT_ENV, DEFAULT_CHAT_IDLE_TIMEOUT_MS),
+        signal
       });
     } finally {
       // cleanup
@@ -676,7 +685,8 @@ export class ProviderRegistry {
     model: string,
     messages: ChatMessage[],
     tools: Array<Record<string, unknown>>,
-    onChunk: (text: string) => void
+    onChunk: (text: string) => void,
+    signal?: AbortSignal
   ): Promise<string> {
     const url = new URL("chat/completions", ensureTrailingSlash(provider.endpoint));
     const body: Record<string, unknown> = {
@@ -699,70 +709,50 @@ export class ProviderRegistry {
     headers.set("Content-Type", "application/json");
     headers.set("Accept", "text/event-stream, application/json");
 
-    return new Promise((resolve, reject) => {
-      if (url.protocol !== "http:" && url.protocol !== "https:") {
-        reject(new Error(`Unsupported provider protocol: ${url.protocol}`));
-        return;
-      }
-
-      const headersRecord = headersToRecord(headers);
-
-      if (!hasHeader(headersRecord, "content-length")) {
-        headersRecord["content-length"] = Buffer.byteLength(JSON.stringify(body)).toString();
-      }
-
-      const request = (url.protocol === "https:" ? httpsRequest : httpRequest)(
-        url,
-        {
-          method: "POST",
-          headers: headersRecord,
-          agent: false
-        },
-        (response) => {
-          let body = "";
-          response.setEncoding("utf8");
-          response.on("data", (chunk: string) => {
-            body += chunk;
-
-            const payloads = extractSseDataPayloads(chunk);
-            for (const payload of payloads) {
-              if (payload === "[DONE]") continue;
-
-              const data = parseProviderJson(payload);
-              if (!data || typeof data !== "object") continue;
-
-              const choices = Reflect.get(data, "choices");
-              if (!Array.isArray(choices) || !choices.length) continue;
-
-              const choice = choices[0] as ChatCompletionChoice | undefined;
-              const delta = choice?.delta;
-              if (!delta) continue;
-
-              const deltaContent = extractContentValue(delta.content);
-              if (deltaContent) {
-                onChunk(deltaContent);
-              }
-            }
-          });
-          response.on("end", () => {
-            resolve(body);
-          });
-          response.on("error", reject);
-        }
-      );
-
-      request.setTimeout(
-        getConfiguredTimeoutMs(CHAT_IDLE_TIMEOUT_ENV, DEFAULT_CHAT_IDLE_TIMEOUT_MS),
-        () => {
-          request.destroy(
-            new Error(`Provider request timed out after ${formatDuration(getConfiguredTimeoutMs(CHAT_IDLE_TIMEOUT_ENV, DEFAULT_CHAT_IDLE_TIMEOUT_MS))} without network activity.`)
-          );
-        }
-      );
-      request.on("error", reject);
-      request.write(JSON.stringify(body));
-      request.end();
+    const activity = { title: "Using tools", detail: "Executing tool calls via the provider API." };
+    const streamHandler = this.streamHandlers.getStore();
+    let shouldParseStream = false;
+    const streamParser = createSseContentParser((content) => {
+      onChunk(content);
+      streamHandler?.({ type: "chunk", provider, model, activity, contentLength: content.length });
     });
+
+    streamHandler?.({ type: "start", provider, model, activity });
+
+    try {
+      const response = await requestProvider(url, {
+        method: "POST",
+        headers,
+        body: JSON.stringify(body),
+        timeoutMs: getConfiguredTimeoutMs(CHAT_IDLE_TIMEOUT_ENV, DEFAULT_CHAT_IDLE_TIMEOUT_MS),
+        signal,
+        onChunk: (chunk, context) => {
+          if (!isSuccessfulStatus(context.status)) {
+            return;
+          }
+
+          shouldParseStream ||= isEventStreamChunk(context.headers, chunk);
+          if (shouldParseStream) {
+            streamParser.push(chunk);
+          }
+        }
+      });
+
+      streamParser.flush();
+
+      if (!isSuccessfulStatus(response.status)) {
+        throw new ProviderHttpError(response.status, buildResponseError(response));
+      }
+
+      if (!response.body.trim()) {
+        throw new Error("Provider returned an empty response.");
+      }
+
+      return response.body;
+    } finally {
+      streamParser.flush();
+      streamHandler?.({ type: "end", provider, model, activity });
+    }
   }
 }
 
@@ -778,32 +768,46 @@ function parseToolCallResponse(content: string): { content: string; toolCalls: T
   const ssePayloads = extractSseDataPayloads(trimmed).filter((payload) => payload !== "[DONE]");
   if (ssePayloads.length > 0) {
     const streamed = mergeStreamedToolPayloads(ssePayloads);
-    if (streamed.toolCalls.length > 0 || streamed.content) {
+    if (streamed.toolCalls.length > 0) {
+      return streamed;
+    }
+
+    const streamedXmlToolCalls = parseXmlToolCalls(streamed.content);
+    if (streamedXmlToolCalls.length > 0) {
+      return { content: "", toolCalls: streamedXmlToolCalls };
+    }
+
+    if (streamed.content) {
       return streamed;
     }
   }
 
-  const xmlMatches = Array.from(trimmed.matchAll(/<tool_call>\s*({[\s\S]*?})\s*<\/tool_call>/g));
-  if (xmlMatches.length > 0) {
-    const toolCalls: ToolCallRequest[] = [];
-    for (const match of xmlMatches) {
-      try {
-        const args = JSON.parse(match[1]);
-        toolCalls.push({
-          id: `call_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`,
-          name: args.name || args.function?.name || "unknown",
-          arguments: typeof args.arguments === "string" ? args.arguments : JSON.stringify(args.arguments || args)
-        });
-      } catch {
-        // skip malformed tool calls
-      }
-    }
-    if (toolCalls.length > 0) {
-      return { content: "", toolCalls };
-    }
+  const xmlToolCalls = parseXmlToolCalls(trimmed);
+  if (xmlToolCalls.length > 0) {
+    return { content: "", toolCalls: xmlToolCalls };
   }
 
   return { content: trimmed, toolCalls: [] };
+}
+
+function parseXmlToolCalls(content: string): ToolCallRequest[] {
+  const xmlMatches = Array.from(content.trim().matchAll(/<tool_call>\s*({[\s\S]*?})\s*<\/tool_call>/g));
+  const toolCalls: ToolCallRequest[] = [];
+
+  for (const match of xmlMatches) {
+    try {
+      const args = JSON.parse(match[1]);
+      toolCalls.push({
+        id: `call_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`,
+        name: args.name || args.function?.name || "unknown",
+        arguments: typeof args.arguments === "string" ? args.arguments : JSON.stringify(args.arguments || args)
+      });
+    } catch {
+      // skip malformed tool calls
+    }
+  }
+
+  return toolCalls;
 }
 
 function parseToolCallsFromChatPayload(data: unknown): { content: string; toolCalls: ToolCallRequest[] } | null {
@@ -1341,6 +1345,18 @@ function parseJsonPayload<T>(content: string): T {
   }
 }
 
+function throwIfAborted(signal?: AbortSignal): void {
+  if (signal?.aborted) {
+    throw createAbortError();
+  }
+}
+
+function createAbortError(): Error {
+  const error = new Error("Provider request aborted.");
+  error.name = "AbortError";
+  return error;
+}
+
 function requestProvider(
   url: URL,
   options: {
@@ -1349,11 +1365,17 @@ function requestProvider(
     body?: string;
     timeoutMs: number;
     onChunk?: (chunk: string, context: ProviderHttpChunkContext) => void;
+    signal?: AbortSignal;
   }
 ): Promise<ProviderHttpResponse> {
   return new Promise((resolve, reject) => {
     if (url.protocol !== "http:" && url.protocol !== "https:") {
       reject(new Error(`Unsupported provider protocol: ${url.protocol}`));
+      return;
+    }
+
+    if (options.signal?.aborted) {
+      reject(createAbortError());
       return;
     }
 
@@ -1363,7 +1385,28 @@ function requestProvider(
       headers["content-length"] = Buffer.byteLength(options.body).toString();
     }
 
-    const request = (url.protocol === "https:" ? httpsRequest : httpRequest)(
+    let settled = false;
+    const cleanup = () => {
+      options.signal?.removeEventListener("abort", abortRequest);
+    };
+    const settleResolve = (response: ProviderHttpResponse) => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      resolve(response);
+    };
+    const settleReject = (error: unknown) => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      reject(error);
+    };
+    let request: ReturnType<typeof httpRequest>;
+    const abortRequest = () => {
+      request.destroy(createAbortError());
+    };
+
+    request = (url.protocol === "https:" ? httpsRequest : httpRequest)(
       url,
       {
         method: options.method,
@@ -1382,14 +1425,14 @@ function requestProvider(
           });
         });
         response.on("end", () => {
-          resolve({
+          settleResolve({
             status: response.statusCode ?? 0,
             statusText: response.statusMessage ?? "",
             headers: response.headers,
             body
           });
         });
-        response.on("error", reject);
+        response.on("error", settleReject);
       }
     );
 
@@ -1400,7 +1443,12 @@ function requestProvider(
         )
       );
     });
-    request.on("error", reject);
+    request.on("error", settleReject);
+    options.signal?.addEventListener("abort", abortRequest, { once: true });
+    if (options.signal?.aborted) {
+      abortRequest();
+      return;
+    }
 
     if (options.body) {
       request.write(options.body);

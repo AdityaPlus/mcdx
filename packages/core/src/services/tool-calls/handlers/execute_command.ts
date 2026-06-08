@@ -10,7 +10,7 @@ const handler: ToolHandler = async (args, context) => {
 
   const timeout = timeoutMs || 600000;
 
-  const result = await context.commandRunner.run(command, context.workspacePath, timeout);
+  const result = await context.commandRunner.run(command, context.workspacePath, timeout, context.abortSignal);
 
   const output = [
     `Command: ${command}`,

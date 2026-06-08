@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import type { ProviderProfile } from "@mcodex/shared";
 import type { ChatMessage, ProviderRegistry, ToolCallRequest, ToolCallResult } from "../provider-registry.js";
 import type { ToolRegistry } from "../tool-calls/registry.js";
@@ -160,6 +161,34 @@ A correct imperfect answer is better than a perfect answer that never arrives.
 `,
 };
 
+const READ_FILE_DEDUPE_MIN_CHARS = 2_000;
+const READ_FILE_DEDUPED_MARKER = "[read_file result deduplicated]";
+const LOADED_FILE_INDEX_LIMIT = 40;
+
+interface ReadFileMetadata {
+  path: string;
+  action: string;
+  descriptor: string;
+  argsKey: string;
+}
+
+interface ToolResultCacheEntry {
+  refId: string;
+  tool: string;
+  argsKey: string;
+  contentHash: string;
+  contentChars: number;
+  firstSeenTurn: number;
+  path?: string;
+  action?: string;
+  descriptor?: string;
+}
+
+interface ToolResultCache {
+  byExactResult: Map<string, ToolResultCacheEntry>;
+  readFilesByPath: Map<string, ToolResultCacheEntry[]>;
+}
+
 export class AgentRouter {
   private readonly providerRegistry: ProviderRegistry;
   private pipelines: Map<string, AgentPipeline> = new Map();
@@ -216,6 +245,7 @@ export class AgentRouter {
     tools: ToolRegistry;
     maxTurns?: number;
     onChunk: (chunk: string) => void;
+    signal?: AbortSignal;
   }): Promise<AgentResultWithStream> {
     const result = await this.runMultiTurnStreaming(params);
 
@@ -244,15 +274,18 @@ export class AgentRouter {
     toolCalls: ToolCallRequest[];
     tools: ToolRegistry;
     context: { workspacePath: string };
+    signal?: AbortSignal;
   }): Promise<ToolCallResult[]> {
-    const { toolCalls, tools, context } = params;
+    const { toolCalls, tools, context, signal } = params;
 
     if (toolCalls.length === 0) return [];
     if (toolCalls.length === 1) {
+      throwIfAborted(signal);
       const call = toolCalls[0];
       try {
         const args = JSON.parse(call.arguments) || {};
         const execution = await tools.execute(call.name, args);
+        throwIfAborted(signal);
         return [{
           tool_call_id: call.id, tool: call.name,
           content: execution.content, isError: execution.isError
@@ -271,10 +304,13 @@ export class AgentRouter {
     const allResults: ToolCallResult[] = [];
 
     for (const group of groups) {
+      throwIfAborted(signal);
       const batchPromises = group.map(async (call) => {
+        throwIfAborted(signal);
         try {
           const args = JSON.parse(call.arguments) || {};
           const execution = await tools.execute(call.name, args);
+          throwIfAborted(signal);
           return {
             tool_call_id: call.id, tool: call.name,
             content: execution.content, isError: execution.isError
@@ -316,13 +352,38 @@ export class AgentRouter {
       if (group.length === 0) {
         const unresolvable = Array.from(remaining).map(id => calls.find(c => c.id === id)!).filter(Boolean);
         groups.push(unresolvable);
-        unresolvable.forEach(c => remaining.delete(c.id));
+        unresolvable.forEach((call) => {
+          remaining.delete(call.id);
+          this._markToolCallExecuted(call, executed);
+        });
       } else {
         groups.push(group);
-        group.forEach(c => remaining.delete(c.id));
+        group.forEach((call) => {
+          remaining.delete(call.id);
+          this._markToolCallExecuted(call, executed);
+        });
       }
     }
     return groups;
+  }
+
+  private _markToolCallExecuted(call: ToolCallRequest, executed: Set<string>): void {
+    executed.add(call.id);
+
+    try {
+      const args = JSON.parse(call.arguments) || {};
+      if (
+        (call.name === "write_file" ||
+          call.name === "patch_file" ||
+          call.name === "delete_file" ||
+          call.name === "read_file") &&
+        args.path
+      ) {
+        executed.add(String(args.path));
+      }
+    } catch {
+      // Ignore malformed arguments here; execution will report the real error.
+    }
   }
 
   private _extractFileDeps(toolName: string, args: Record<string, unknown>): string[] | null {
@@ -358,26 +419,31 @@ export class AgentRouter {
     contextManager: ContextWindowManager;
     tools: ToolRegistry;
     maxTurns?: number;
+    signal?: AbortSignal;
   }): Promise<AgentResult> {
-    const { agentType, provider, model, context, contextManager, tools, maxTurns = 20 } = params;
+    const { agentType, provider, model, context, contextManager, tools, maxTurns = 20, signal } = params;
 
     const systemPrompt = this._buildAgentPrompt({ agentType, provider, model, context });
     let messages = contextManager.getMessages();
-    let checkpointBoundary = 0;
     let turnCount = 0;
+    const toolResultCache = this._seedToolResultCache(messages);
 
     for (let turn = 0; turn < maxTurns; turn++) {
+      throwIfAborted(signal);
       turnCount++;
       const toolsDef = tools.getDefinitions() as unknown as Record<string, unknown>[];
+      const runtimePrompt = this._buildRuntimePrompt(systemPrompt, toolResultCache);
 
       const result = await this.providerRegistry.generateWithTools(
         provider,
         model,
-        systemPrompt,
+        runtimePrompt,
         messages,
         toolsDef,
-        1
+        1,
+        signal
       );
+      throwIfAborted(signal);
 
       if (!result.needsToolResults) {
         return { ...result, agentType };
@@ -386,38 +452,31 @@ export class AgentRouter {
       const toolResults = await this.executeToolCalls({
         toolCalls: result.toolCalls,
         tools,
-        context: { workspacePath: context.workspacePath || "" }
+        context: { workspacePath: context.workspacePath || "" },
+        signal
       });
 
       const toolMessages: ChatMessage[] = [];
 
-      for (const tc of result.toolCalls) {
-        toolMessages.push({
-          role: "assistant",
-          content: "",
-          tool_calls: [{ id: tc.id, type: "function", function: { name: tc.name, arguments: tc.arguments } }]
-        });
-      }
+      toolMessages.push(this._buildAssistantToolCallMessage(result.toolCalls));
 
       for (const tr of toolResults) {
+        const tc = result.toolCalls.find(c => c.id === tr.tool_call_id);
+        const content = this._compactRepeatedToolResult({
+          toolCall: tc,
+          toolResult: tr,
+          cache: toolResultCache,
+          contextManager,
+          turn: turnCount
+        });
         toolMessages.push({
           role: "tool",
-          content: tr.content,
+          content,
           tool_call_id: tr.tool_call_id
         });
       }
 
       contextManager.addMessages(toolMessages);
-      
-      // Automatic checkpoint every 10 turns
-      if (turnCount > 0 && turnCount % 10 === 0 && checkpointBoundary === 0) {
-        checkpointBoundary = turnCount;
-        const checkpoint = contextManager.checkpointAndEvict(checkpointBoundary);
-        if (checkpoint) {
-          checkpointBoundary = turnCount;
-        }
-      }
-      
       messages = contextManager.getMessages();
     }
 
@@ -436,13 +495,14 @@ async runMultiTurnStreaming(params: {
     tools: ToolRegistry;
     maxTurns?: number;
     onChunk: (chunk: string) => void;
+    signal?: AbortSignal;
   }): Promise<AgentResultWithStream> {
-    const { agentType, provider, model, context, contextManager, tools, maxTurns = 20, onChunk } = params;
+    const { agentType, provider, model, context, contextManager, tools, maxTurns = 20, onChunk, signal } = params;
 
     const systemPrompt = this._buildAgentPrompt({ agentType, provider, model, context });
     let messages = contextManager.getMessages();
-    let checkpointBoundary = 0;
     let turnCount = 0;
+    const toolResultCache = this._seedToolResultCache(messages);
 
     console.log("\n");
     console.log("INIT Message Chars:", JSON.stringify(messages).length);
@@ -451,27 +511,15 @@ async runMultiTurnStreaming(params: {
     let result: Awaited<ReturnType<typeof this.providerRegistry.generateWithToolsStreaming>> | undefined;
 
     for (let turn = 0; turn < maxTurns; turn++) {
+      throwIfAborted(signal);
       turnCount++;
       const toolsDef = tools.getDefinitions() as unknown as Record<string, unknown>[];
+      const runtimePrompt = this._buildRuntimePrompt(systemPrompt, toolResultCache);
 
-//       const loadedFiles = contextManager
-//         .getLoadedFileContexts()
-//         .map(f => f.path)
-//         .join("\n");
-
-//       const runtimePrompt = `
-// ${systemPrompt}
-
-// Files already loaded:
-// ${loadedFiles}
-
-// Do not reread these files unless you need to verify a specific detail.
-// `;
-
-      // console.log(`system prompt: ${runtimePrompt}`);
       result = await this.providerRegistry.generateWithToolsStreaming(
-        provider, model, systemPrompt, messages, toolsDef, maxTurns, onChunk
+        provider, model, runtimePrompt, messages, toolsDef, maxTurns, onChunk, signal
       );
+      throwIfAborted(signal);
 
       if (!result.needsToolResults || !result.toolCalls || result.toolCalls.length < 1) {
         return { ...result, agentType, onChunk };
@@ -499,47 +547,37 @@ async runMultiTurnStreaming(params: {
       const toolResults = await this.executeToolCalls({
         toolCalls: result.toolCalls,
         tools,
-        context: { workspacePath: context.workspacePath || "" }
+        context: { workspacePath: context.workspacePath || "" },
+        signal
       });
 
       const toolMessages: ChatMessage[] = [];
 
+      toolMessages.push(this._buildAssistantToolCallMessage(result.toolCalls));
+
       for (const tc of result.toolCalls) {
-        toolMessages.push({
-          role: "assistant",
-          content: "",
-          tool_calls: [{ id: tc.id, type: "function", function: { name: tc.name, arguments: tc.arguments } }]
-        });
         console.log(`Tool calls: ${tc.name} ${tc.arguments}`);
       }
 
       for (const tr of toolResults) {
-        // const tc = result.toolCalls.find(c => c.id === tr.tool_call_id);
-
-        // if (!tc) continue;
-
-        // const args = JSON.parse(tc.arguments || "{}");
-
-        // if (tc.name === "read_file" && tr.content.includes("File:") && args.path) {
-        //   contextManager.registerFileLoaded(args.path);
-        // }
+        const tc = result.toolCalls.find(c => c.id === tr.tool_call_id);
+        const content = this._compactRepeatedToolResult({
+          toolCall: tc,
+          toolResult: tr,
+          cache: toolResultCache,
+          contextManager,
+          turn: turnCount
+        });
 
         toolMessages.push({
           role: "tool",
-          content: tr.content,
+          content,
           tool_call_id: tr.tool_call_id
         });
 
       }
 
       contextManager.addMessages(toolMessages);
-      
-      // Automatic checkpoint every 10 turns
-      if (turnCount > 0 && turnCount % 15 === 0 && checkpointBoundary === 0) {
-        checkpointBoundary = turnCount;
-        contextManager.checkpointAndEvict(checkpointBoundary);
-      }
-      
       messages = contextManager.getMessages();
       console.log(`Turn ${turn} messages chars: ${JSON.stringify(messages).length}`);
     }
@@ -551,6 +589,162 @@ async runMultiTurnStreaming(params: {
     }
     // throw new Error(`Agent ${agentType} exceeded maximum tool turns (${maxTurns})`);
  }
+
+  private _buildAssistantToolCallMessage(toolCalls: ToolCallRequest[]): ChatMessage {
+    return {
+      role: "assistant",
+      content: "",
+      tool_calls: toolCalls.map((tc) => ({
+        id: tc.id,
+        type: "function",
+        function: { name: tc.name, arguments: tc.arguments }
+      }))
+    };
+  }
+
+  private _seedToolResultCache(messages: ChatMessage[]): ToolResultCache {
+    const cache: ToolResultCache = {
+      byExactResult: new Map(),
+      readFilesByPath: new Map()
+    };
+    const callsById = new Map<string, ToolCallRequest>();
+
+    for (const message of messages) {
+      if (message.role === "assistant" && message.tool_calls?.length) {
+        for (const call of message.tool_calls) {
+          callsById.set(call.id, {
+            id: call.id,
+            name: call.function.name,
+            arguments: call.function.arguments
+          });
+        }
+        continue;
+      }
+
+      if (message.role !== "tool" || !message.tool_call_id || !message.content) {
+        continue;
+      }
+
+      if (message.content.includes(READ_FILE_DEDUPED_MARKER)) {
+        continue;
+      }
+
+      const call = callsById.get(message.tool_call_id);
+      if (!call) {
+        continue;
+      }
+
+      this._rememberReadFileResult({
+        toolCall: call,
+        content: message.content,
+        cache,
+        turn: 0
+      });
+    }
+
+    return cache;
+  }
+
+  private _buildRuntimePrompt(systemPrompt: string, cache: ToolResultCache): string {
+    const loadedFiles = Array.from(cache.readFilesByPath.entries())
+      .slice(0, LOADED_FILE_INDEX_LIMIT)
+      .map(([filePath, entries]) => {
+        const latest = entries[entries.length - 1];
+        const descriptor = latest?.descriptor ? ` (${latest.descriptor})` : "";
+        const ref = latest?.refId ? ` ref ${latest.refId}` : "";
+        return `- ${filePath}${descriptor}${ref}`;
+      });
+
+    if (loadedFiles.length === 0) {
+      return systemPrompt;
+    }
+
+    return [
+      systemPrompt,
+      "",
+      "# Loaded File Results",
+      "These read_file results are already present earlier in the conversation. Prefer using them instead of rereading the same file or range. Reread only when you need to verify changes after an edit.",
+      loadedFiles.join("\n")
+    ].join("\n");
+  }
+
+  private _compactRepeatedToolResult(params: {
+    toolCall: ToolCallRequest | undefined;
+    toolResult: ToolCallResult;
+    cache: ToolResultCache;
+    contextManager: ContextWindowManager;
+    turn: number;
+  }): string {
+    const { toolCall, toolResult, cache, contextManager, turn } = params;
+
+    if (!toolCall || toolCall.name !== "read_file" || toolResult.isError) {
+      return toolResult.content;
+    }
+
+    const metadata = getReadFileMetadata(toolCall);
+    if (metadata) {
+      contextManager.registerFileLoaded(metadata.path);
+    }
+
+    if (toolResult.content.length < READ_FILE_DEDUPE_MIN_CHARS) {
+      this._rememberReadFileResult({ toolCall, content: toolResult.content, cache, turn });
+      return toolResult.content;
+    }
+
+    const resultHash = hashText(toolResult.content);
+    const exactKey = getToolResultExactKey(toolCall, toolResult.content);
+    const existing = cache.byExactResult.get(exactKey);
+
+    if (existing) {
+      return formatDedupedReadResult(existing, metadata, resultHash);
+    }
+
+    this._rememberReadFileResult({ toolCall, content: toolResult.content, cache, turn, resultHash });
+    return toolResult.content;
+  }
+
+  private _rememberReadFileResult(params: {
+    toolCall: ToolCallRequest;
+    content: string;
+    cache: ToolResultCache;
+    turn: number;
+    resultHash?: string;
+  }): void {
+    const { toolCall, content, cache, turn, resultHash = hashText(content) } = params;
+
+    if (toolCall.name !== "read_file" || content.includes(READ_FILE_DEDUPED_MARKER)) {
+      return;
+    }
+
+    const metadata = getReadFileMetadata(toolCall);
+    const exactKey = getToolResultExactKey(toolCall, content);
+
+    if (cache.byExactResult.has(exactKey)) {
+      return;
+    }
+
+    const entry: ToolResultCacheEntry = {
+      refId: `read_file:${resultHash.slice(0, 12)}`,
+      tool: toolCall.name,
+      argsKey: metadata?.argsKey || stableStringify(safeJsonParse(toolCall.arguments)),
+      contentHash: resultHash,
+      contentChars: content.length,
+      firstSeenTurn: turn,
+      path: metadata?.path,
+      action: metadata?.action,
+      descriptor: metadata?.descriptor
+    };
+
+    cache.byExactResult.set(exactKey, entry);
+
+    if (!metadata) {
+      return;
+    }
+
+    const entries = cache.readFilesByPath.get(metadata.path) || [];
+    entries.push(entry);
+    cache.readFilesByPath.set(metadata.path, entries.slice(-5));
+  }
 
   private _buildAgentPrompt(params: {
     agentType: AgentType;
@@ -594,4 +788,120 @@ async runMultiTurnStreaming(params: {
 
     return sections.join("\n");
   }
+}
+
+function throwIfAborted(signal?: AbortSignal): void {
+  if (signal?.aborted) {
+    throw new Error("Run cancelled.");
+  }
+}
+
+function getReadFileMetadata(toolCall: ToolCallRequest): ReadFileMetadata | null {
+  if (toolCall.name !== "read_file") {
+    return null;
+  }
+
+  const args = safeJsonParse(toolCall.arguments);
+  const rawPath = typeof args.path === "string" ? args.path : "";
+  if (!rawPath) {
+    return null;
+  }
+
+  const path = rawPath.replaceAll("\\", "/").replace(/^\.?\//, "");
+  const action = typeof args.action === "string" ? args.action : "read";
+  const descriptor = describeReadFileArgs(args, action);
+
+  return {
+    path,
+    action,
+    descriptor,
+    argsKey: stableStringify({
+      path,
+      action,
+      start_line: args.start_line,
+      end_line: args.end_line,
+      query: args.query,
+      case_sensitive: args.case_sensitive
+    })
+  };
+}
+
+function describeReadFileArgs(args: Record<string, unknown>, action: string): string {
+  if (action === "read") {
+    const start = typeof args.start_line === "number" ? args.start_line : "?";
+    const end = typeof args.end_line === "number" ? args.end_line : "?";
+    return `lines ${start}-${end}`;
+  }
+
+  if (action === "search") {
+    return `search ${JSON.stringify(String(args.query ?? ""))}`;
+  }
+
+  if (action === "outline") {
+    return "outline";
+  }
+
+  if (action === "read_full") {
+    return "full file";
+  }
+
+  return action;
+}
+
+function getToolResultExactKey(toolCall: ToolCallRequest, content: string): string {
+  const metadata = getReadFileMetadata(toolCall);
+  const argsKey = metadata?.argsKey || stableStringify(safeJsonParse(toolCall.arguments));
+  return `${toolCall.name}:${argsKey}:${hashText(content)}`;
+}
+
+function formatDedupedReadResult(
+  existing: ToolResultCacheEntry,
+  metadata: ReadFileMetadata | null,
+  resultHash: string
+): string {
+  const filePath = metadata?.path || existing.path;
+  const fileLine = filePath ? `File: ${filePath}` : "File: unknown";
+  const descriptor = metadata?.descriptor || existing.descriptor || "same request";
+  const firstSeen = existing.firstSeenTurn > 0 ? `turn ${existing.firstSeenTurn}` : "an earlier turn";
+
+  return [
+    READ_FILE_DEDUPED_MARKER,
+    `${fileLine}`,
+    `Request: ${descriptor}`,
+    `Result ref: ${existing.refId}`,
+    `Content hash: ${resultHash.slice(0, 16)}`,
+    `The read_file result is identical to content already provided in ${firstSeen}.`,
+    `Repeated payload omitted (${existing.contentChars.toLocaleString()} chars saved). Use the earlier tool result for the full content.`
+  ].join("\n");
+}
+
+function hashText(value: string): string {
+  return createHash("sha256").update(value).digest("hex");
+}
+
+function safeJsonParse(value: string): Record<string, unknown> {
+  try {
+    const parsed = JSON.parse(value || "{}");
+    return parsed && typeof parsed === "object" && !Array.isArray(parsed)
+      ? parsed as Record<string, unknown>
+      : {};
+  } catch {
+    return {};
+  }
+}
+
+function stableStringify(value: unknown): string {
+  if (value === null || typeof value !== "object") {
+    return JSON.stringify(value);
+  }
+
+  if (Array.isArray(value)) {
+    return `[${value.map((entry) => stableStringify(entry)).join(",")}]`;
+  }
+
+  const record = value as Record<string, unknown>;
+  return `{${Object.keys(record)
+    .sort()
+    .map((key) => `${JSON.stringify(key)}:${stableStringify(record[key])}`)
+    .join(",")}}`;
 }

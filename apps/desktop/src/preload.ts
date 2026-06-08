@@ -18,6 +18,7 @@ const api = {
   deleteProject: (projectId: string) => ipcRenderer.invoke("mcodex:deleteProject", projectId),
   createThread: (input: CreateThreadInput) => ipcRenderer.invoke("mcodex:createThread", input),
   createRun: (input: CreateRunInput) => ipcRenderer.invoke("mcodex:createRun", input),
+  cancelRun: (runId: string) => ipcRenderer.invoke("mcodex:cancelRun", runId),
   retryRun: (runId: string) => ipcRenderer.invoke("mcodex:retryRun", runId),
   saveProvider: (input: SaveProviderInput) => ipcRenderer.invoke("mcodex:saveProvider", input),
   saveSettings: (input: SaveSettingsInput) => ipcRenderer.invoke("mcodex:saveSettings", input),

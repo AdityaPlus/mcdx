@@ -12,10 +12,24 @@ export interface CommandResult {
 }
 
 export class CommandRunner {
-  async run(command: string, cwd: string, timeoutMs = 10 * 60 * 1000): Promise<CommandResult> {
+  async run(command: string, cwd: string, timeoutMs = 10 * 60 * 1000, signal?: AbortSignal): Promise<CommandResult> {
     const startedAt = Date.now();
 
     return new Promise((resolve) => {
+      if (signal?.aborted) {
+        resolve({
+          success: false,
+          code: null,
+          stdout: "",
+          stderr: "Command cancelled before it started.",
+          combined: "Command cancelled before it started.",
+          command,
+          cwd,
+          durationMs: Date.now() - startedAt
+        });
+        return;
+      }
+
       const prepared = prepareShellCommand(command);
       const shell = prepared.shell;
       const shellArgs = prepared.args;
@@ -45,11 +59,35 @@ export class CommandRunner {
       let stdout = "";
       let stderr = "";
       let didTimeout = false;
+      let didAbort = false;
+      let settled = false;
 
       const timer = setTimeout(() => {
         didTimeout = true;
         child.kill();
       }, timeoutMs);
+
+      const abortCommand = () => {
+        didAbort = true;
+        child.kill();
+      };
+
+      const cleanup = () => {
+        clearTimeout(timer);
+        signal?.removeEventListener("abort", abortCommand);
+      };
+
+      const finish = (result: CommandResult) => {
+        if (settled) return;
+        settled = true;
+        cleanup();
+        resolve(result);
+      };
+
+      signal?.addEventListener("abort", abortCommand, { once: true });
+      if (signal?.aborted) {
+        abortCommand();
+      }
 
       child.stdout.on("data", (chunk) => {
         stdout += chunk.toString();
@@ -60,8 +98,7 @@ export class CommandRunner {
       });
 
       child.on("error", (error) => {
-        clearTimeout(timer);
-        resolve({
+        finish({
           success: false,
           code: null,
           stdout,
@@ -74,11 +111,11 @@ export class CommandRunner {
       });
 
       child.on("close", (code) => {
-        clearTimeout(timer);
         const timeoutNote = didTimeout ? "\nProcess terminated after timeout." : "";
-        const finalStderr = `${stderr}${timeoutNote}`.trim();
-        resolve({
-          success: code === 0 && !didTimeout,
+        const abortNote = didAbort ? "\nProcess terminated because the run was stopped." : "";
+        const finalStderr = `${stderr}${timeoutNote}${abortNote}`.trim();
+        finish({
+          success: code === 0 && !didTimeout && !didAbort,
           code,
           stdout: stdout.trim(),
           stderr: finalStderr,

@@ -98,14 +98,11 @@ export class ContextWindowManager {
   }
 
   addMessages(messages: Array<ChatMessage>): void {
-    const startIndex = this.conversationHistory.length;
     for (const msg of messages) {
       this.conversationHistory.push({ ...msg });
     }
-    // Track turn boundaries
     this.currentTurn++;
     this._recalcBudget();
-    this._checkTurnBoundary();
   }
 
   getMessages(): ChatMessage[] {
@@ -427,32 +424,32 @@ export class ContextWindowManager {
   }
 
   private _repairToolMessageWindow(history: ChatMessage[]): ChatMessage[] {
-    const repairHistory: ChatMessage[] = [];
-    const pendingToolCalls: ChatMessage[] = [];
+    const repairedHistory: ChatMessage[] = [];
 
-    for (const msg of history) {
-      if (msg.role === "assistant" && msg.tool_calls) {
-        pendingToolCalls.push(msg);
-      } else if (msg.role === "tool") {
-        repairHistory.push(msg);
-        if (pendingToolCalls.length > 0) {
-          const assistantMsg = pendingToolCalls.pop()!;
-          repairHistory.push(assistantMsg);
+    for (let index = 0; index < history.length; index++) {
+      const msg = history[index];
+
+      if (msg.role === "assistant" && msg.tool_calls?.length) {
+        const merged: ChatMessage = {
+          role: "assistant",
+          content: msg.content || "",
+          tool_calls: [...msg.tool_calls]
+        };
+
+        while (history[index + 1]?.role === "assistant" && history[index + 1].tool_calls?.length) {
+          const next = history[index + 1];
+          merged.tool_calls!.push(...next.tool_calls!);
+          index++;
         }
-      } else {
-        if (pendingToolCalls.length > 0) {
-          repairHistory.push(...pendingToolCalls);
-          pendingToolCalls.length = 0;
-        }
-        repairHistory.push(msg);
+
+        repairedHistory.push(merged);
+        continue;
       }
+
+      repairedHistory.push(msg);
     }
 
-    if (pendingToolCalls.length > 0) {
-      repairHistory.push(...pendingToolCalls);
-    }
-
-    return repairHistory;
+    return repairedHistory;
   }
 
  private _findFirstUserMessage(history: ChatMessage[]): number {

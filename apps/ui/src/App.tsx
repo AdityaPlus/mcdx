@@ -603,6 +603,19 @@ export default function App() {
     }
   }
 
+  async function handleCancelRun(run: Run) {
+    try {
+      if (run.status === "done" || run.status === "error" || run.status === "cancelled") {
+        return;
+      }
+
+      await desktopApi.cancelRun(run.id);
+      setStatusMessage("Run stopped.");
+    } catch (error) {
+      setStatusMessage(error instanceof Error ? error.message : "Failed to stop run.");
+    }
+  }
+
   async function ensureProjectForRun() {
     if (selectedProject) {
       return selectedProject;
@@ -1069,6 +1082,7 @@ export default function App() {
                   artifactCount={artifacts.filter((artifact) => artifact.runId === latestRun.id).length}
                   eventCount={timelineEvents.filter((event) => event.runId === latestRun.id).length}
                   approvalCount={approvals.filter((approval) => approval.runId === latestRun.id).length}
+                  onCancel={() => void handleCancelRun(latestRun)}
                   onRetry={() => void handleRetryRun(latestRun)}
                   retryDisabled={hasActiveRun}
                 />
@@ -1693,6 +1707,7 @@ function RunActivityHeader({
   approvalCount,
   artifactCount,
   eventCount,
+  onCancel,
   onRetry,
   retryDisabled,
   run,
@@ -1702,6 +1717,7 @@ function RunActivityHeader({
   approvalCount: number;
   artifactCount: number;
   eventCount: number;
+  onCancel: () => void;
   onRetry: () => void;
   retryDisabled: boolean;
   run: Run;
@@ -1719,7 +1735,11 @@ function RunActivityHeader({
           <span className={`status-chip status-chip-${run.status}`}>{run.status}</span>
           <h2>{run.goal}</h2>
         </div>
-        {run.status === "done" || run.status === "error" || run.status === "cancelled" ? (
+        {run.status === "queued" || run.status === "running" || run.status === "waiting_approval" ? (
+          <button className="ghost-button" onClick={onCancel}>
+            Stop
+          </button>
+        ) : run.status === "done" || run.status === "error" || run.status === "cancelled" ? (
           <button className="ghost-button" onClick={onRetry} disabled={retryDisabled}>
             Retry
           </button>
