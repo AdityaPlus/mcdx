@@ -1331,7 +1331,7 @@ export class CodexCore extends EventEmitter {
 
     let streamedText = "";
     let lastEmit = 0;
-    const streamEventId = createId("event");
+    let streamEventId = createId("event");
     const result = await this.agentRouter.runMultiTurnStreaming({
       agentType,
       provider,
@@ -1346,21 +1346,26 @@ export class CodexCore extends EventEmitter {
           return;
         }
         // console.log(chunk);
-        streamedText += chunk;
+        if(chunk === "[[DONE]]") {
+          streamEventId = createId("event");
+          streamedText = "";
+        } else {
+          streamedText += chunk;
 
-        const now = Date.now();
+          const now = Date.now();
 
-        if (now - lastEmit > 50) {
-          lastEmit = now;
+          if (now - lastEmit > 50) {
+            lastEmit = now;
 
-          this.emit("event", {...{
-            id: streamEventId,
-            runId: run.id,
-            timestamp: nowIso(),
-            source: "worker",
-            kind: "stream",
-            message: streamedText
-          }});
+            this.emit("event", {...{
+              id: streamEventId,
+              runId: run.id,
+              timestamp: nowIso(),
+              source: "worker",
+              kind: "stream",
+              message: streamedText
+            }});
+          }
         }
       },
     });
@@ -2927,6 +2932,7 @@ export class CodexCore extends EventEmitter {
       }
 
       receivedCharacters += event.contentLength ?? 0;
+      event.contentLength
       const now = Date.now();
       const shouldEmit =
         !streamEvent ||

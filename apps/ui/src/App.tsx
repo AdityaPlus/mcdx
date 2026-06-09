@@ -483,6 +483,16 @@ export default function App() {
     }
   }
 
+  async function handleRunState() {
+    if(hasActiveRun) {
+      handleCancelRun(latestRun);
+    } else {
+      if(canStartRun) {
+        handleCreateRun();
+      }
+    }
+  }
+
   async function handleCreateRun() {
     try {
       if (hasActiveRun) {
@@ -1117,14 +1127,10 @@ export default function App() {
                   //   <span />
                   //   <span />
                   // </div>
-                  <div className="thinking-indicator">
-                    <span>Thinking</span>
-
-                    <div className="thinking-dots">
-                      <span />
-                      <span />
-                      <span />
-                    </div>
+                  <div className="typing-indicator">
+                    <span />
+                    <span />
+                    <span />
                   </div>
                 ) : null}
               </div>
@@ -1268,12 +1274,14 @@ export default function App() {
                 />
                 <button
                   className="composer-pill"
-                  onClick={handleCreateRun}
-                  disabled={!canStartRun || hasActiveRun}
-                  aria-label="Send"
-                  title={hasActiveRun ? "A run is already in progress" : "Send"}
+                  // onClick={handleCreateRun}
+                  onClick={handleRunState}
+                  disabled={!hasActiveRun && !canStartRun}
+                  aria-label={hasActiveRun ? "Stop" : "Send"}
+                  // title={hasActiveRun ? "A run is already in progress" : "Send"}
+                  title={hasActiveRun ? "Stop" : "Send"}
                 >
-                  <SendIcon />
+                  {hasActiveRun ? <StopIcon /> :<SendIcon />}
                 </button>
               </div>
             </div>
@@ -1732,7 +1740,16 @@ function RunActivityHeader({
     <article className="run-activity-header">
       <header className="run-activity-titlebar">
         <div>
-          <span className={`status-chip status-chip-${run.status}`}>{run.status}</span>
+          <span className={`status-chip status-chip-${run.status}`}>{/*run.status*/}
+          <div className="run-activity-metrics">
+            <span>{humanizeStage(run.stage)}</span>
+            <span>{eventCount} events</span>
+            <span>{changedFileCount} files</span>
+            <span>{commandCount} commands</span>
+            <span>{artifactCount} artifacts</span>
+            {approvalCount ? <span>{approvalCount} approvals</span> : null}
+          </div>
+          </span>
           <h2>{run.goal}</h2>
         </div>
         {run.status === "queued" || run.status === "running" || run.status === "waiting_approval" ? (
@@ -1750,18 +1767,18 @@ function RunActivityHeader({
         <span style={{ width: `${progress}%` }} />
       </div>
 
-      <div className="run-activity-metrics">
+      {/* <div className="run-activity-metrics">
         <span>{humanizeStage(run.stage)}</span>
         <span>{eventCount} events</span>
         <span>{changedFileCount} files</span>
         <span>{commandCount} commands</span>
         <span>{artifactCount} artifacts</span>
         {approvalCount ? <span>{approvalCount} approvals</span> : null}
-      </div>
+      </div> */}
 
-      {summary ? (
+      {/* {summary ? (
         <p className="run-activity-summary">{summary.overview}</p>
-      ) : null}
+      ) : null} */}
     </article>
   );
 }
@@ -2636,6 +2653,17 @@ function SendIcon() {
         d="m6 12 12-6-3.5 6L18 18 6 12Z"
         fill="currentColor"
         transform="scale(-1,1) translate(-24,0)"
+      />
+    </IconBase>
+  );
+}
+
+function StopIcon() {
+  return (
+    <IconBase>
+      <path
+        d="M8 8a1 1 0 0 1 1-1h6a1 1 0 0 1 1 1v6a1 1 0 0 1-1 1H9a1 1 0 0 1-1-1V8Z"
+        fill="currentColor"
       />
     </IconBase>
   );

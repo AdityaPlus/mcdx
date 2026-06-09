@@ -674,6 +674,11 @@ svg {
     var(--card);
   box-shadow: var(--shadow-soft);
   padding: 0.95rem;
+
+  /* Sticky */
+  position: sticky;
+  top: 0;
+  z-index: 100;
 }
 
 .run-activity-titlebar,

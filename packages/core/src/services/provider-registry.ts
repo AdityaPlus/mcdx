@@ -714,10 +714,10 @@ export class ProviderRegistry {
     let shouldParseStream = false;
     const streamParser = createSseContentParser((content) => {
       onChunk(content);
-      streamHandler?.({ type: "chunk", provider, model, activity, contentLength: content.length });
+      // streamHandler?.({ type: "chunk", provider, model, activity, contentLength: content.length });
     });
 
-    streamHandler?.({ type: "start", provider, model, activity });
+    // streamHandler?.({ type: "start", provider, model, activity });
 
     try {
       const response = await requestProvider(url, {
@@ -738,6 +738,7 @@ export class ProviderRegistry {
         }
       });
 
+      onChunk("[[DONE]]");
       streamParser.flush();
 
       if (!isSuccessfulStatus(response.status)) {
@@ -750,8 +751,9 @@ export class ProviderRegistry {
 
       return response.body;
     } finally {
+      onChunk("[[DONE]]");
       streamParser.flush();
-      streamHandler?.({ type: "end", provider, model, activity });
+      // streamHandler?.({ type: "end", provider, model, activity });
     }
   }
 }

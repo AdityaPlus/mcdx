@@ -580,6 +580,7 @@ async runMultiTurnStreaming(params: {
       contextManager.addMessages(toolMessages);
       messages = contextManager.getMessages();
       console.log(`Turn ${turn} messages chars: ${JSON.stringify(messages).length}`);
+      console.log();
     }
 
     if(result) {
@@ -754,26 +755,27 @@ async runMultiTurnStreaming(params: {
   }): string {
     const { agentType, model, context } = params;
     // const basePrompt = AGENT_PROMPTS[agentType] || AGENT_PROMPTS.router_fallback;
-    const basePrompt = AGENT_PROMPTS[agentType] || AGENT_PROMPTS.universal_agent;
+    // const basePrompt = AGENT_PROMPTS[agentType] || AGENT_PROMPTS.universal_agent;
+    const basePrompt = AGENT_PROMPTS.universal_agent;
 
     const sections = [
       basePrompt,
-      // "",
-      // "# Current Goal",
-      // context.goal,
       "",
-      // "# Project Context",
-      // context.projectContext || "(not available)",
-      // "",
-      // "# Environment",
-      // context.environmentInfo || "(not available)",
-      // "",
-      // "# Workspace Snapshot",
-      // context.workspaceContext || "(not available)",
-      // "",
-      // "# Relevant File Context",
-      // context.fileContext || "(not available)",
-      // "",
+      "# Current Goal",
+      context.goal,
+      "",
+      "# Project Context",
+      context.projectContext || "(not available)",
+      "",
+      "# Environment",
+      context.environmentInfo || "(not available)",
+      "",
+      "# Workspace Snapshot",
+      context.workspaceContext || "(not available)",
+      "",
+      "# Relevant File Context",
+      context.fileContext || "(not available)",
+      "",
       "# Available Tools",
       "Use the tool schemas supplied with this request. Read before editing, patch targeted changes, and run focused validation.",
       "",
