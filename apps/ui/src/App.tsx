@@ -1,4 +1,4 @@
-import { startTransition, useDeferredValue, useEffect, useState, useRef, useMemo, useCallback } from "react";
+import { startTransition, useDeferredValue, useEffect, useState, useRef, useMemo, useCallback, useLayoutEffect } from "react";
 import type { ReactNode, UIEvent } from "react";
 import type {
   ApprovalRequest,
@@ -127,6 +127,7 @@ export default function App() {
   const deferredThreadSearch = useDeferredValue(threadSearch).trim().toLowerCase();
   const deferredArtifactSearch = useDeferredValue(artifactSearch).trim().toLowerCase();
   const containerRef = useRef<HTMLDivElement | null>(null);
+  const eventFeedRef = useRef<HTMLDivElement | null>(null);
   const preserveScrollOffsetRef = useRef<number | null>(null);
   const previousTimelineLengthRef = useRef(0);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
@@ -341,6 +342,41 @@ export default function App() {
 
     previousTimelineLengthRef.current = timelineEvents.length;
   }, [isEventFeedNearBottom, timelineEvents.length]);
+
+  // Auto-scroll when existing RunEventCard grows in size/height
+  const prevScrollHeightRef = useRef(0);
+
+  useEffect(() => {
+    const feed = eventFeedRef.current;
+    const container = containerRef.current;
+    if (!feed || !container) {
+      return;
+    }
+
+    prevScrollHeightRef.current = container.scrollHeight;
+
+    const observer = new ResizeObserver(() => {
+      if (!isEventFeedNearBottom) {
+        return;
+      }
+      if (container.scrollHeight > prevScrollHeightRef.current) {
+        prevScrollHeightRef.current = container.scrollHeight;
+        requestAnimationFrame(() => {
+          const node = containerRef.current;
+          if (!node) {
+            return;
+          }
+          node.scrollTop = node.scrollHeight;
+        });
+      }
+    });
+
+    observer.observe(feed);
+
+    return () => {
+      observer.disconnect();
+    };
+  }, [isEventFeedNearBottom]);
 
   const selectedProvider =
     snapshot.providers.find((provider) => provider.id === selectedProviderId) || snapshot.providers[0];
@@ -1102,7 +1138,7 @@ export default function App() {
                   retryDisabled={hasActiveRun}
                 />
               ) : null}
-              <div className="event-feed">
+              <div className="event-feed" ref={eventFeedRef}>
                 {visibleTimelineEvents.map((event) => (
                   <RunEventCard key={event.id} event={event} run={runs.find((run) => run.id === event.runId)} />
                 ))}
