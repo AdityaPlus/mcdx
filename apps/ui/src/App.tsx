@@ -923,6 +923,11 @@ export default function App() {
                         event.stopPropagation();
                         void handleDeleteProject(project);
                       }}
+                      disabled={snapshot.runs.filter(
+                        (run) =>
+                          run.projectId === project.id &&
+                          ["queued", "running", "waiting_approval"].includes(run.status)
+                      ).length > 0}
                       aria-label={`Delete ${project.name}`}
                       title={`Delete ${project.name}`}
                     >
@@ -1197,6 +1202,12 @@ export default function App() {
             <textarea
               value={goal}
               onChange={(event) => setGoal(event.target.value)}
+              onKeyDown={(event) => {
+                if (!hasActiveRun && event.key === "Enter" && !event.shiftKey) {
+                  event.preventDefault(); // prevent newline
+                  handleRunState(); // your submit function
+                }
+              }}
               placeholder={
                 selectedProject
                   ? "Ask mCodex anything, describe a feature, or request a review..."
