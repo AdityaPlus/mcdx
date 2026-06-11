@@ -1085,7 +1085,7 @@ export class CodexCore extends EventEmitter {
 
   private async startPmRun(runId: string, files?: FileInput[]): Promise<void> {
     const run = this.requireRun(runId);
-    const project = this.requireProject(run.projectId);
+    // const project = this.requireProject(run.projectId);
     let provider = run.providerId ? this.requireProvider(run.providerId) : undefined;
     let model = run.model;
     if (!provider || !model) {
@@ -1101,7 +1101,7 @@ export class CodexCore extends EventEmitter {
     await this.persist();
     try {
       this.assertRunActive(run.id);
-      await this.captureEnvironmentSnapshot(run, project.workspacePath);
+      // await this.captureEnvironmentSnapshot(run, project.workspacePath);
       this.assertRunActive(run.id);
       const contextBundle = await this.refreshProjectContext(run.projectId, "run-start");
       this.assertRunActive(run.id);
@@ -1276,9 +1276,7 @@ export class CodexCore extends EventEmitter {
     this.assertRunActive(runId);
     run.status = "running";
     run.updatedAt = nowIso();
-    this.pushDetailedEvent(run.id, "worker", "status", `Executing via ${agentType} pipeline.`, [
-      brief
-    ]);
+    // this.pushDetailedEvent(run.id, "worker", "status", `Executing via ${agentType} pipeline.`, [brief]);
     await this.persist();
 
     const workspacePath = project.workspacePath;
@@ -1286,7 +1284,7 @@ export class CodexCore extends EventEmitter {
     this.assertRunActive(runId);
     this.attachContextArtifacts(run.id, contextBundle);
     const contextInjection = this.buildContextInjection(run, contextBundle);
-    const environment = this.getEnvironmentSnapshot(run.id) || await this.captureEnvironmentSnapshot(run, workspacePath);
+    // const environment = this.getEnvironmentSnapshot(run.id) || await this.captureEnvironmentSnapshot(run, workspacePath);
     this.assertRunActive(runId);
     const seedPlanning = normalizePlanningPayload({
       tasks: [this.getEffectiveRunGoal(run)],
@@ -1312,7 +1310,8 @@ export class CodexCore extends EventEmitter {
       projectContext: contextInjection,
       workspaceContext: workspaceContext.slice(0, 9000),
       fileContext: contextBundle.fileInsights.slice(0, 24).map(f => `${f.path}: ${f.purpose}`).join("\n"),
-      environmentInfo: environment ? formatPromptValue(environment) : "",
+      // environmentInfo: environment ? formatPromptValue(environment) : "",
+      environmentInfo: "",
       workspacePath
     };
 
@@ -1373,29 +1372,34 @@ export class CodexCore extends EventEmitter {
     this.assertRunActive(runId);
     this.attachArtifact(run.id, "note", "Agent Result", result.content);
 
-    this.pushDetailedEvent(run.id, "system", "log", "", [
-      `needsToolResults: ${result.needsToolResults}`,
-      `Tool Calls: ${JSON.stringify(result.toolCalls)}`,
-      `Content: ${result.content}`
-    ]);
+    // this.pushDetailedEvent(run.id, "system", "log", "", [
+    //   `needsToolResults: ${result.needsToolResults}`,
+    //   `Tool Calls: ${JSON.stringify(result.toolCalls)}`,
+    //   `Content: ${result.content}`
+    // ]);
 
     if (!result.needsToolResults) {
       this.assertRunActive(runId);
       run.stage = "done";
       run.status = "done";
       run.updatedAt = nowIso();
-      this.pushDetailedEvent(run.id, "system", "status", `${agentType} completed its work.`, [result.content]);
+      this.pushDetailedEvent(run.id, "system", "status", `Task complete.`, [result.content]);
       await this.persist();
-      await this.finalizeRun(run.id);
+      // await this.finalizeRun(run.id);
       return;
     }
 
     await this.persist();
-    await this.planExecution(run.id, {
-      reason: `Agent ${agentType} requested tool actions for: ${brief}`,
-      focusTasks: [],
-      source: "initial"
-    });
+    // await this.planExecution(run.id, {
+    //   reason: `Agent ${agentType} requested tool actions for: ${brief}`,
+    //   focusTasks: [],
+    //   source: "initial"
+    // });
+    this.continueRun(runId, `Continue completing previous task. Do not repeat or restart work from the begining.`);
+  }
+
+  private async continueRun(runId: string, goal: string) {
+    await this.routeAndExecuteAgent(runId, "coder_agent" as import("./routing/agent-router.js").AgentType, "", goal);
   }
 
   private async runActionAgent(

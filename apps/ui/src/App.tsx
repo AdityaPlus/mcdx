@@ -1272,8 +1272,9 @@ export default function App() {
                   style={{ display: "none" }}
                   onChange={handleFileSelect}
                 />
+                &nbsp;
                 <button
-                  className="composer-pill"
+                  className="mini-icon-button"
                   // onClick={handleCreateRun}
                   onClick={handleRunState}
                   disabled={!hasActiveRun && !canStartRun}
@@ -2661,8 +2662,12 @@ function SendIcon() {
 function StopIcon() {
   return (
     <IconBase>
-      <path
+      {/* <path
         d="M8 8a1 1 0 0 1 1-1h6a1 1 0 0 1 1 1v6a1 1 0 0 1-1 1H9a1 1 0 0 1-1-1V8Z"
+        fill="currentColor"
+      /> */}
+      <path
+        d="M6 6a1.5 1.5 0 0 1 1.5-1.5h9A1.5 1.5 0 0 1 18 6v12a1.5 1.5 0 0 1-1.5 1.5h-9A1.5 1.5 0 0 1 6 18V6Z"
         fill="currentColor"
       />
     </IconBase>
