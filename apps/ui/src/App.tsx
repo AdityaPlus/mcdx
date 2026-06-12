@@ -102,6 +102,7 @@ export default function App() {
   const [selectedProviderId, setSelectedProviderId] = useState("");
   const [selectedModel, setSelectedModel] = useState("");
   const [providerForm, setProviderForm] = useState({
+    id: "",
     label: "",
     endpoint: "",
     defaultModel: "",
@@ -707,6 +708,20 @@ export default function App() {
     return thread;
   }
 
+  async function handleDeleteProvider(providerId:string) {
+    if (!providerId || providerId.trim().length < 1) {
+      setStatusMessage("Provider ID required.");
+      return;
+    }
+    // try {
+      await desktopApi.deleteProvider(providerId);
+      setStatusMessage("Provider deleted.");
+    // } catch (error) {
+    //   // console.log(`error: ${JSON.stringify(error)}`);
+    //   setStatusMessage(error instanceof Error ? error.message : "Failed to delete provider.");
+    // }
+  }
+
   async function handleSaveProvider() {
     if (!providerForm.label || !providerForm.endpoint) {
       setStatusMessage("Provider label and endpoint are required.");
@@ -715,6 +730,7 @@ export default function App() {
 
     try {
       const provider = await desktopApi.saveProvider({
+        id: providerForm.id && providerForm.id.trim().length > 0 ? providerForm.id : undefined,
         label: providerForm.label,
         endpoint: providerForm.endpoint,
         defaultModel: providerForm.defaultModel,
@@ -723,6 +739,7 @@ export default function App() {
         enabled: true
       });
       setProviderForm({
+        id: "",
         label: "",
         endpoint: "",
         defaultModel: "",
@@ -1479,6 +1496,7 @@ export default function App() {
                 <div className="drawer-actions">
                   <button onClick={handleSaveProvider}>Save provider</button>
                 </div>
+                <input type="hidden" value={providerForm.id} />
 
                 {providerTestMessage ? <p className="panel-note">{providerTestMessage}</p> : null}
 
@@ -1555,8 +1573,7 @@ export default function App() {
                 </div>
 
                 <div className="drawer-section-head">
-                  <span>Available providers</span>
-                  <span>{snapshot.providers.length}</span>
+                  <span>Available providers ({snapshot.providers.length})</span>
                 </div>
 
                 <div className="drawer-list">
@@ -1568,7 +1585,7 @@ export default function App() {
                       <div className="provider-card-head">
                         <div>
                           <strong>{provider.label}</strong>
-                          <span>{provider.defaultModel || "No default model yet"}</span>
+                          <span> - {provider.defaultModel || "No default model yet"}</span>
                         </div>
                         <span className="provider-kind">{humanizeProviderKind(provider.kind)}</span>
                       </div>
@@ -1579,6 +1596,25 @@ export default function App() {
                         </button>
                         <button className="ghost-button" onClick={() => handleProviderTest(provider.id)}>
                           Test
+                        </button>
+                        <button className="ghost-button" onClick={() => {
+                          setProviderForm(({
+                            id: provider.id,
+                            label: provider.label,
+                            endpoint: provider.endpoint,
+                            defaultModel: provider.defaultModel,
+                            kind: provider.kind,
+                            apiKeyRef: provider.apiKeyRef || ""
+                          }));
+                          document.querySelector(".drawer-body")?.scrollTo({
+                            top: 0,
+                            behavior: "smooth",
+                          });
+                        }}>
+                          Edit
+                        </button>
+                        <button className="ghost-button" onClick={() => handleDeleteProvider(provider.id)}>
+                          Delete
                         </button>
                       </div>
                       {providerModels[provider.id]?.length ? (

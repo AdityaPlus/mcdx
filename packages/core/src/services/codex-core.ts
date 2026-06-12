@@ -498,6 +498,13 @@ export class CodexCore extends EventEmitter {
     return provider;
   }
 
+  async deleteProvider(input: string): Promise<void> {
+    this.state.providers = [...this.state.providers.filter((entry) => entry.id !== input)];
+    this.state.settings.defaultProviderId ??= this.state.providers[0].id;
+    this.state.settings.defaultModel ??= this.state.providers[0].defaultModel;
+    await this.persist();
+  }
+
   async saveSettings(input: SaveSettingsInput): Promise<Snapshot["settings"]> {
     if (input.defaultProviderId !== undefined) {
       if (!this.state.providers.some((provider) => provider.id === input.defaultProviderId)) {

@@ -21,6 +21,7 @@ const api = {
   cancelRun: (runId: string) => ipcRenderer.invoke("mcodex:cancelRun", runId),
   retryRun: (runId: string) => ipcRenderer.invoke("mcodex:retryRun", runId),
   saveProvider: (input: SaveProviderInput) => ipcRenderer.invoke("mcodex:saveProvider", input),
+  deleteProvider: (input: string) => ipcRenderer.invoke("mcodex:deleteProvider", input),
   saveSettings: (input: SaveSettingsInput) => ipcRenderer.invoke("mcodex:saveSettings", input),
   testProvider: (providerId: string) =>
     ipcRenderer.invoke("mcodex:testProvider", providerId) as Promise<ProviderTestResult>,
