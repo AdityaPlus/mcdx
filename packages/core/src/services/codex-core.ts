@@ -69,6 +69,7 @@ import { KnowledgeStore } from "./memory/knowledge-store.js";
 import { TerminalSessionManager } from "./terminal/session-manager.js";
 import { BrowserService } from "./browser/service.js";
 import { SmartModelRouter, type ModelProfile, type AgentModelConfig } from "./smart-routing/model-router.js";
+import { CodeIntelligenceService, type CodeIndexSummary } from "./code-intelligence/index.js";
 
 interface UserIntentPayload {
   status: string;
@@ -170,6 +171,7 @@ interface ProjectContextBundle {
   context: ProjectContext;
   fileInsights: FileInsight[];
   update: ContextUpdateRecord;
+  codeIntelligence?: CodeIndexSummary;
 }
 
 const PROJECT_BRIEF_MAX_CHARS = 12_000;
@@ -268,6 +270,7 @@ export class CodexCore extends EventEmitter {
   private knowledgeStore = new KnowledgeStore("");
   private terminalManager = new TerminalSessionManager();
   private browserService = new BrowserService();
+  private readonly codeIntelligence: CodeIntelligenceService;
   private smartRouter: SmartModelRouter | null = null;
   private readonly activeRunControllers = new Map<string, AbortController>();
   private _dataDir = "";
@@ -278,6 +281,7 @@ export class CodexCore extends EventEmitter {
     super();
     this._dataDir = dataDir;
     this.store = new FileStateStore(dataDir);
+    this.codeIntelligence = new CodeIntelligenceService(dataDir, this.workspace);
   }
 
   static async create(dataDir: string): Promise<CodexCore> {
@@ -721,6 +725,7 @@ export class CodexCore extends EventEmitter {
       workspace: this.workspace,
       worktree: this.worktree,
       commandRunner: this.commands,
+      codeIntelligence: this.codeIntelligence,
       dataDir: this._dataDir,
       abortSignal
     });
@@ -3145,6 +3150,19 @@ export class CodexCore extends EventEmitter {
     }
 
     enrichFileRelationships(nextInsights);
+    let codeIntelligence: CodeIndexSummary | undefined;
+    try {
+      codeIntelligence = await this.codeIntelligence.refreshIndex(workspacePath);
+    } catch (error) {
+      this.emit("event", {
+        id: createId("event"),
+        runId: "",
+        timestamp,
+        source: "system",
+        kind: "log",
+        message: `Code intelligence indexing skipped: ${error instanceof Error ? error.message : "unknown error"}`
+      } satisfies RunEvent);
+    }
 
     this.state.fileInsights = [
       ...this.state.fileInsights.filter((insight) => insight.projectId !== projectId),
@@ -3196,7 +3214,7 @@ export class CodexCore extends EventEmitter {
     this.state.contextUpdates.unshift(update);
     this.state.contextUpdates = this.state.contextUpdates.slice(0, 500);
 
-    const bundle = { context, fileInsights: nextInsights, update };
+    const bundle = { context, fileInsights: nextInsights, update, codeIntelligence };
 
     // #3: Cache the refreshed context
     this.cacheContext(projectId, bundle);
@@ -3213,6 +3231,7 @@ export class CodexCore extends EventEmitter {
       "Workspace Intelligence",
       this.buildWorkspaceIntelligenceText(bundle)
     );
+    this.attachArtifact(runId, "note", "Code Intelligence", this.buildCodeIntelligenceText(bundle.codeIntelligence));
     this.attachArtifact(runId, "note", "Context Update", this.buildContextUpdateText(bundle.update));
   }
 
@@ -3237,6 +3256,8 @@ export class CodexCore extends EventEmitter {
       "",
       this.buildWorkspaceIntelligenceText(bundle),
       "",
+      this.buildCodeIntelligenceText(bundle.codeIntelligence),
+      "",
       this.buildContextUpdateText(bundle.update)
     ];
 
@@ -3260,6 +3281,33 @@ export class CodexCore extends EventEmitter {
         const exports = insight.exports.length ? ` Exports: ${compactList(insight.exports, 5)}.` : "";
         return `- ${insight.path} (${insight.role}, ${insight.language}): ${clipForBrief(insight.purpose, 180)}.${imports}${exports}`;
       })
+    ].join("\n");
+  }
+
+  private buildCodeIntelligenceText(summary: CodeIndexSummary | undefined): string {
+    if (!summary) {
+      return [
+        "Code Intelligence",
+        "Index unavailable for this context refresh. Fall back to file tools if symbol queries fail."
+      ].join("\n");
+    }
+
+    return [
+      "Code Intelligence",
+      `Indexed files: ${summary.indexedFiles}`,
+      `Skipped files: ${summary.skippedFiles}`,
+      `Symbols: ${summary.symbolCount}`,
+      `References: ${summary.referenceCount} (${summary.resolvedReferenceCount} resolved)`,
+      `Dependency edges: ${summary.dependencyCount}`,
+      `Languages: ${summary.languageBreakdown.map((entry) => `${entry.language} ${entry.files}f/${entry.symbols}s`).join(", ") || "none"}`,
+      "High-impact files:",
+      ...(summary.hotFiles.length
+        ? summary.hotFiles.slice(0, 8).map((file) => `- ${file.filePath}: ${file.symbols} symbols, ${file.references} refs, ${file.dependents} dependents`)
+        : ["- none"]),
+      "Referenced symbols:",
+      ...(summary.topSymbols.length
+        ? summary.topSymbols.slice(0, 10).map((symbol) => `- ${symbol.name} (${symbol.kind}) in ${symbol.filePath}, refs=${symbol.references}, id=${symbol.symbolId}`)
+        : ["- none"])
     ].join("\n");
   }
 
@@ -3318,6 +3366,8 @@ export class CodexCore extends EventEmitter {
             return `- ${insight.path} (${flags}): ${clipForBrief(insight.purpose, 180)}.${related}`;
           }).join("\n")
         : "- No relevant file insights available.",
+      "",
+      this.buildCodeIntelligenceText(bundle.codeIntelligence),
       "",
       "Latest Context Update",
       `Reason: ${bundle.update.reason}`,

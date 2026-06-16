@@ -665,6 +665,7 @@ async runMultiTurnStreaming(params: {
       "",
       "# Loaded File Results",
       "These read_file results are already present earlier in the conversation. Prefer using them instead of rereading the same file or range. Reread only when you need to verify changes after an edit.",
+      "Adhere to user request.",
       loadedFiles.join("\n")
     ].join("\n");
   }

@@ -14,6 +14,15 @@ import gitStatusHandler from "./handlers/git_status.js";
 import gitLogHandler from "./handlers/git_log.js";
 import gitCommitHandler from "./handlers/git_commit.js";
 import gitCreateBranchHandler from "./handlers/git_create_branch.js";
+import {
+  definitionHandler,
+  dependenciesHandler,
+  fileSymbolsHandler,
+  indexCodeHandler,
+  referencesHandler,
+  renamePreviewHandler,
+  searchSymbolsHandler
+} from "./handlers/code_intelligence.js";
 import browserNavigateHandler, { setBrowserService as setNavigateService } from "./handlers/browser_navigate.js";
 import browserEvaluateHandler, { setBrowserService as setEvaluateService } from "./handlers/browser_evaluate.js";
 import browserScreenshotHandler, { setBrowserScreenshotService } from "./handlers/browser_screenshot.js";
@@ -39,6 +48,13 @@ export class ToolRegistry {
     this.handlers.set("search_files", searchHandler);
     this.handlers.set("delete_file", deleteHandler);
     this.handlers.set("patch_file", patchHandler);
+    this.handlers.set("code_index", indexCodeHandler);
+    this.handlers.set("code_search_symbols", searchSymbolsHandler);
+    this.handlers.set("code_definition", definitionHandler);
+    this.handlers.set("code_references", referencesHandler);
+    this.handlers.set("code_file_symbols", fileSymbolsHandler);
+    this.handlers.set("code_dependencies", dependenciesHandler);
+    this.handlers.set("code_rename_preview", renamePreviewHandler);
     this.handlers.set("execute_command", executeHandler);
     this.handlers.set("watch_command", watchHandler);
     this.handlers.set("get_watch_status", watchStatusHandler);

@@ -7,3 +7,4 @@ export * from "./services/memory/knowledge-store.js";
 export * from "./services/browser/service.js";
 export * from "./services/devops/agents.js";
 export * from "./services/smart-routing/model-router.js";
+export * from "./services/code-intelligence/index.js";
