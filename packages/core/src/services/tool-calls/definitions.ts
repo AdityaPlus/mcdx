@@ -38,34 +38,34 @@ export interface ToolExecutionContext {
 
 const FILESYSTEM_TOOLS: ToolDefinition[] = [
   {
-    "name": "read_file",
-    "description": "A unified tool to explore files. Use 'outline' to see a file's structure (functions, classes). Use 'search' to find specific variables or strings to get their line numbers. Use 'read' to view specific line ranges. Use 'read_full' to view full content from the file. When the task requires holistic understanding of the file, reading the entire file is acceptable. When the task is focused on a specific feature, symbol, error, or behavior, read only the relevant sections.",
-    "parameters": {
-      "type": "object",
-      "properties": {
-        "path": {
-          "type": "string",
-          "description": "The path to the file."
+    name: "read_file",
+    description: "A unified tool to explore files. Use 'outline' to see a file's structure (functions, classes). Use 'search' to find specific variables or strings to get their line numbers. Use 'read' to view specific line ranges. Use 'read_full' to view full content from the file. When the task requires holistic understanding of the file, reading the entire file is acceptable. When the task is focused on a specific feature, symbol, error, or behavior, read only the relevant sections.",
+    parameters: {
+      type: "object",
+      properties: {
+        path: {
+          type: "string",
+          description: "The path to the file."
         },
-        "action": {
-          "type": "string",
-          "enum": ["outline", "read", "read_full", "search"],
-          "description": "The action to perform. 'outline' gets the file structure, 'read' gets specific lines, 'read_full' gets whole file content, 'search' finds strings."
+        action: {
+          type: "string",
+          enum: ["outline", "read", "read_full", "search"],
+          description: "The action to perform. 'outline' gets the file structure, 'read' gets specific lines, 'read_full' gets whole file content, 'search' finds strings."
         },
-        "start_line": {
-          "type": "number",
-          "description": "Required if action is 'read'. The line number to start reading from."
+        start_line: {
+          type: "number",
+          description: "Required if action is 'read'. The line number to start reading from."
         },
-        "end_line": {
-          "type": "number",
-          "description": "Required if action is 'read'. The line number to end reading at (max 150 lines from start)."
+        end_line: {
+          type: "number",
+          description: "Required if action is 'read'. The line number to end reading at (max 150 lines from start)."
         },
-        "query": {
-          "type": "string",
-          "description": "Required if action is 'search'. The string or regex to search for."
+        query: {
+          type: "string",
+          description: "Required if action is 'search'. The string or regex to search for."
         }
       },
-      "required": ["path", "action"]
+      required: ["path", "action"]
     }
   },
   {
@@ -577,21 +577,21 @@ const BROWSER_TOOLS: ToolDefinition[] = [
 
 const FINISH_TASK_TOOLS: ToolDefinition[] = [
   {
-    "name": "finish_task",
-    "description": "Call this tool IMMEDIATELY when you have achieved the user's goal, found the answer, or if you realize you cannot complete the task. This stops the execution loop.",
-    "parameters": {
-      "type": "object",
-      "properties": {
-        "success": {
-          "type": "boolean",
-          "description": "True if the task was completed successfully, false if you are stuck."
+    name: "finish_task",
+    description: "Call this tool IMMEDIATELY when you have achieved the user's goal, found the answer, or if you realize you cannot complete the task. This stops the execution loop.",
+    parameters: {
+      type: "object",
+      properties: {
+        success: {
+          type: "boolean",
+          description: "True if the task was completed successfully, false if you are stuck."
         },
-        "final_summary": {
-          "type": "string",
-          "description": "A detailed explanation of what you did, the answer, or why you failed."
+        final_summary: {
+          type: "string",
+          description: "A detailed explanation of what you did, the answer, or why you failed."
         }
       },
-      "required": ["success", "final_summary"]
+      required: ["success", "final_summary"]
     }
   }
 ];

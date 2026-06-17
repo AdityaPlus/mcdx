@@ -522,7 +522,7 @@ async runMultiTurnStreaming(params: {
     const systemPrompt = this._buildAgentPrompt({ agentType, provider, model, context });
     let messages = contextManager.getMessages();
     let turnCount = 0;
-    const toolResultCache = this._seedToolResultCache(messages);
+    // const toolResultCache = this._seedToolResultCache(messages);
 
     console.log("\n");
     console.log("INIT Message Chars:", JSON.stringify(messages).length);
@@ -534,7 +534,7 @@ async runMultiTurnStreaming(params: {
       throwIfAborted(signal);
       turnCount++;
       const toolsDef = tools.getDefinitions() as unknown as Record<string, unknown>[];
-      const runtimePrompt = this._buildRuntimePrompt(systemPrompt, toolResultCache);
+      // const runtimePrompt = this._buildRuntimePrompt(systemPrompt, toolResultCache);
 
       // RESTORE STATE BEFORE GENERATION
       // Note: If running continuously in a tight loop, doing this every turn is slow and redundant.
@@ -544,7 +544,7 @@ async runMultiTurnStreaming(params: {
       }
 
       result = await this.providerRegistry.generateWithToolsStreaming(
-        provider, model, runtimePrompt, messages, toolsDef, maxTurns, onChunk, signal
+        provider, model, systemPrompt, messages, toolsDef, maxTurns, onChunk, signal
       );
       throwIfAborted(signal);
 
@@ -591,18 +591,18 @@ async runMultiTurnStreaming(params: {
       }
 
       for (const tr of toolResults) {
-        const tc = result.toolCalls.find(c => c.id === tr.tool_call_id);
-        const content = this._compactRepeatedToolResult({
-          toolCall: tc,
-          toolResult: tr,
-          cache: toolResultCache,
-          contextManager,
-          turn: turnCount
-        });
+        // const tc = result.toolCalls.find(c => c.id === tr.tool_call_id);
+        // const content = this._compactRepeatedToolResult({
+        //   toolCall: tc,
+        //   toolResult: tr,
+        //   cache: toolResultCache,
+        //   contextManager,
+        //   turn: turnCount
+        // });
 
         toolMessages.push({
           role: "tool",
-          content,
+          content: tr.content,
           tool_call_id: tr.tool_call_id
         });
 
@@ -812,7 +812,7 @@ async runMultiTurnStreaming(params: {
       "Use the tool schemas supplied with this request. Read before editing, patch targeted changes, and run focused validation.",
       "",
       "# Instructions",
-      "Always read files before modifying them. Keep changes focused and minimal. Prefer patch_file for small edits to existing files.",
+      "Keep changes focused and minimal. Prefer patch_file for small edits to existing files.",
       "When executing commands, stay within the workspace directory."
     ];
 
