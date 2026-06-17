@@ -1390,7 +1390,8 @@ export class CodexCore extends EventEmitter {
     //   `Content: ${result.content}`
     // ]);
 
-    if (!result.needsToolResults) {
+    // if (!result.needsToolResults) {
+    if (!result.finalSummary?.includes("exceeded maximum tool turns")) {
       this.assertRunActive(runId);
       run.stage = "done";
       run.status = "done";

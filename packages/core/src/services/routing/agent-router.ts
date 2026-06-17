@@ -499,6 +499,26 @@ async runMultiTurnStreaming(params: {
   }): Promise<AgentResultWithStream> {
     const { agentType, provider, model, context, contextManager, tools, maxTurns = 20, onChunk, signal } = params;
 
+    // 1. Add these helper functions (or integrate them into your providerRegistry)
+    async function restoreLlamaState(slotId: number, filename: string) {
+      await fetch(`http://127.0.0.1:8123/slots/${slotId}?action=restore`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ filename })
+      });
+    }
+
+    async function saveLlamaState(slotId: number, filename: string) {
+      await fetch(`http://127.0.0.1:8123/slots/${slotId}?action=save`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ filename })
+      });
+    }
+
+    const slotId = 0; // Define which llama-server slot this agent uses
+    const sessionFile = `proj_mcodex_session.bin`;
+
     const systemPrompt = this._buildAgentPrompt({ agentType, provider, model, context });
     let messages = contextManager.getMessages();
     let turnCount = 0;
@@ -516,10 +536,21 @@ async runMultiTurnStreaming(params: {
       const toolsDef = tools.getDefinitions() as unknown as Record<string, unknown>[];
       const runtimePrompt = this._buildRuntimePrompt(systemPrompt, toolResultCache);
 
+      // RESTORE STATE BEFORE GENERATION
+      // Note: If running continuously in a tight loop, doing this every turn is slow and redundant.
+      // Use this if the loop was paused/resumed, or if the server dropped the slot.
+      if (turn > 0) {
+        await restoreLlamaState(slotId, sessionFile).catch(e => console.warn("LLM State Restore failed", e));
+      }
+
       result = await this.providerRegistry.generateWithToolsStreaming(
         provider, model, runtimePrompt, messages, toolsDef, maxTurns, onChunk, signal
       );
       throwIfAborted(signal);
+
+      // SAVE STATE AFTER GENERATION
+      // Persist the KV cache to disk now that the new tokens have been generated
+      await saveLlamaState(slotId, sessionFile).catch(e => console.warn("LLM State Save failed", e));
 
       if (!result.needsToolResults || !result.toolCalls || result.toolCalls.length < 1) {
         return { ...result, agentType, onChunk };
