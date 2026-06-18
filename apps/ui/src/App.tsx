@@ -1294,6 +1294,7 @@ export default function App() {
                 <label className="composer-select">
                   <StackIcon />
                   <select
+                    className="composer-select"
                     value={selectedModel}
                     onChange={(event) => {
                       const model = event.target.value;
@@ -1302,7 +1303,12 @@ export default function App() {
                   >
                     {discoveredModels.length ? (
                       <div className="model-chip-row">
-                        {discoveredModels.slice(0, 8).map((model) => (
+                        {/* {discoveredModels.slice(0, 8).map((model) => (
+                          <option key={model} value={model}>
+                            {model}
+                          </option>
+                        ))} */}
+                        {discoveredModels.map((model) => (
                           <option key={model} value={model}>
                             {model}
                           </option>

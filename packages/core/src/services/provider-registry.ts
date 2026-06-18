@@ -380,12 +380,14 @@ export class ProviderRegistry {
 
   private buildHeaders(provider: ProviderProfile): Headers {
     const headers = new Headers(provider.headers ?? {});
+    // console.log(JSON.stringify(headers));
+    // console.log(provider.apiKeyRef);
 
     if (provider.apiKeyRef && !headers.has("Authorization")) {
-      const apiKey = process.env[provider.apiKeyRef];
-      if (apiKey) {
-        headers.set("Authorization", `Bearer ${apiKey}`);
-      }
+      // const apiKey = process.env[provider.apiKeyRef];
+      // if (apiKey) {
+        headers.set("Authorization", `Bearer ${provider.apiKeyRef}`);
+      // }
     }
 
     return headers;

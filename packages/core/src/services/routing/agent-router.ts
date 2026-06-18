@@ -500,24 +500,24 @@ async runMultiTurnStreaming(params: {
     const { agentType, provider, model, context, contextManager, tools, maxTurns = 20, onChunk, signal } = params;
 
     // 1. Add these helper functions (or integrate them into your providerRegistry)
-    async function restoreLlamaState(slotId: number, filename: string) {
-      await fetch(`http://127.0.0.1:8123/slots/${slotId}?action=restore`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ filename })
-      });
-    }
+    // async function restoreLlamaState(slotId: number, filename: string) {
+    //   await fetch(`http://127.0.0.1:8123/slots/${slotId}?action=restore`, {
+    //     method: 'POST',
+    //     headers: { 'Content-Type': 'application/json' },
+    //     body: JSON.stringify({ filename })
+    //   });
+    // }
 
-    async function saveLlamaState(slotId: number, filename: string) {
-      await fetch(`http://127.0.0.1:8123/slots/${slotId}?action=save`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ filename })
-      });
-    }
+    // async function saveLlamaState(slotId: number, filename: string) {
+    //   await fetch(`http://127.0.0.1:8123/slots/${slotId}?action=save`, {
+    //     method: 'POST',
+    //     headers: { 'Content-Type': 'application/json' },
+    //     body: JSON.stringify({ filename })
+    //   });
+    // }
 
-    const slotId = 0; // Define which llama-server slot this agent uses
-    const sessionFile = `proj_mcodex_session.bin`;
+    // const slotId = 0; // Define which llama-server slot this agent uses
+    // const sessionFile = `proj_mcodex_session.bin`;
 
     const systemPrompt = this._buildAgentPrompt({ agentType, provider, model, context });
     let messages = contextManager.getMessages();
@@ -539,9 +539,9 @@ async runMultiTurnStreaming(params: {
       // RESTORE STATE BEFORE GENERATION
       // Note: If running continuously in a tight loop, doing this every turn is slow and redundant.
       // Use this if the loop was paused/resumed, or if the server dropped the slot.
-      if (turn > 0) {
-        await restoreLlamaState(slotId, sessionFile).catch(e => console.warn("LLM State Restore failed", e));
-      }
+      // if (turn > 0) {
+      //   await restoreLlamaState(slotId, sessionFile).catch(e => console.warn("LLM State Restore failed", e));
+      // }
 
       result = await this.providerRegistry.generateWithToolsStreaming(
         provider, model, systemPrompt, messages, toolsDef, maxTurns, onChunk, signal
@@ -550,7 +550,7 @@ async runMultiTurnStreaming(params: {
 
       // SAVE STATE AFTER GENERATION
       // Persist the KV cache to disk now that the new tokens have been generated
-      await saveLlamaState(slotId, sessionFile).catch(e => console.warn("LLM State Save failed", e));
+      // await saveLlamaState(slotId, sessionFile).catch(e => console.warn("LLM State Save failed", e));
 
       if (!result.needsToolResults || !result.toolCalls || result.toolCalls.length < 1) {
         return { ...result, agentType, onChunk };
@@ -587,7 +587,8 @@ async runMultiTurnStreaming(params: {
       toolMessages.push(this._buildAssistantToolCallMessage(result.toolCalls));
 
       for (const tc of result.toolCalls) {
-        console.log(`Tool calls: ${tc.name} ${tc.arguments}`);
+        const args = JSON.parse(tc.arguments || "{}");
+        console.log(`Tool calls: ${tc.name} - ${args['path']} - ${args["action"]}`);
       }
 
       for (const tr of toolResults) {
