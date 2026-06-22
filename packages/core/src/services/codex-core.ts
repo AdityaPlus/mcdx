@@ -409,6 +409,12 @@ export class CodexCore extends EventEmitter {
     this.state.projects.unshift(project);
     const thread = this.createPrimaryThreadForProject(project, "New Project", timestamp);
     this.state.threads.unshift(thread);
+    // --- ADD THIS BLOCK ---
+    // Fire and forget the initial codebase indexing
+    this.commands.run("ccc index", project.workspacePath).catch(err => {
+      console.warn(`Failed to initialize CocoIndex for project ${project.name}:`, err);
+    });
+    // ----------------------
     await this.persist();
     return project;
   }
@@ -1393,6 +1399,7 @@ export class CodexCore extends EventEmitter {
     // if (!result.needsToolResults) {
     if (!result.finalSummary?.includes("exceeded maximum tool turns")) {
       this.assertRunActive(runId);
+      contextManager.addMessage("system", result.finalSummary || "");
       run.stage = "done";
       run.status = "done";
       run.updatedAt = nowIso();

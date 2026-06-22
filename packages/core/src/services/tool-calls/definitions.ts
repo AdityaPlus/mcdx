@@ -38,8 +38,24 @@ export interface ToolExecutionContext {
 
 const FILESYSTEM_TOOLS: ToolDefinition[] = [
   {
+    name: "semantic_search",
+    description: "Search the entire codebase using AST-aware semantic similarity. Use this to find where specific logic, functions, or configurations live based on natural language meaning.",
+    parameters: {
+      type: "object",
+      properties: {
+        query: { 
+          type: "string", 
+          description: "Natural language query or code snippet (e.g., 'where are user auth tokens validated?')" 
+        }
+      },
+      required: ["query"]
+    }
+  },
+  {
+    // Use 'read' to view specific line ranges. // description
+    //  When the task requires holistic understanding of the file, reading the entire file is acceptable. When the task is focused on a specific feature, symbol, error, or behavior, read only the relevant sections. // description
     name: "read_file",
-    description: "A unified tool to explore files. Use 'outline' to see a file's structure (functions, classes). Use 'search' to find specific variables or strings to get their line numbers. Use 'read' to view specific line ranges. Use 'read_full' to view full content from the file. When the task requires holistic understanding of the file, reading the entire file is acceptable. When the task is focused on a specific feature, symbol, error, or behavior, read only the relevant sections.",
+    description: "A unified tool to explore files. Use 'outline' to see a file's structure (functions, classes). Use 'search' to find specific variables or strings to get their line numbers. Use 'read_full' to view full content from the file.",
     parameters: {
       type: "object",
       properties: {
@@ -47,10 +63,12 @@ const FILESYSTEM_TOOLS: ToolDefinition[] = [
           type: "string",
           description: "The path to the file."
         },
+        // "read", // enum
+        //  'read' gets specific lines, // description
         action: {
           type: "string",
-          enum: ["outline", "read", "read_full", "search"],
-          description: "The action to perform. 'outline' gets the file structure, 'read' gets specific lines, 'read_full' gets whole file content, 'search' finds strings."
+          enum: ["outline", "read_full", "search"],
+          description: "The action to perform. 'outline' gets the file structure, 'read_full' gets whole file content, 'search' finds strings."
         },
         start_line: {
           type: "number",
