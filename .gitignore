@@ -8,3 +8,6 @@ coverage/
 Thumbs.db
 app-data/
 release/
+bin/
+models/
+model/
