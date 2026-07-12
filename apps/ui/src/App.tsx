@@ -1,4 +1,4 @@
-import { startTransition, useDeferredValue, useEffect, useState, useRef, useMemo, useCallback } from "react";
+import { startTransition, useDeferredValue, useEffect, useState, useRef, useMemo, useCallback, useLayoutEffect } from "react";
 import type { ReactNode, UIEvent } from "react";
 import type {
   ApprovalRequest,
@@ -102,6 +102,7 @@ export default function App() {
   const [selectedProviderId, setSelectedProviderId] = useState("");
   const [selectedModel, setSelectedModel] = useState("");
   const [providerForm, setProviderForm] = useState({
+    id: "",
     label: "",
     endpoint: "",
     defaultModel: "",
@@ -127,6 +128,7 @@ export default function App() {
   const deferredThreadSearch = useDeferredValue(threadSearch).trim().toLowerCase();
   const deferredArtifactSearch = useDeferredValue(artifactSearch).trim().toLowerCase();
   const containerRef = useRef<HTMLDivElement | null>(null);
+  const eventFeedRef = useRef<HTMLDivElement | null>(null);
   const preserveScrollOffsetRef = useRef<number | null>(null);
   const previousTimelineLengthRef = useRef(0);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
@@ -341,6 +343,41 @@ export default function App() {
 
     previousTimelineLengthRef.current = timelineEvents.length;
   }, [isEventFeedNearBottom, timelineEvents.length]);
+
+  // Auto-scroll when existing RunEventCard grows in size/height
+  const prevScrollHeightRef = useRef(0);
+
+  useEffect(() => {
+    const feed = eventFeedRef.current;
+    const container = containerRef.current;
+    if (!feed || !container) {
+      return;
+    }
+
+    prevScrollHeightRef.current = container.scrollHeight;
+
+    const observer = new ResizeObserver(() => {
+      if (!isEventFeedNearBottom) {
+        return;
+      }
+      if (container.scrollHeight > prevScrollHeightRef.current) {
+        prevScrollHeightRef.current = container.scrollHeight;
+        requestAnimationFrame(() => {
+          const node = containerRef.current;
+          if (!node) {
+            return;
+          }
+          node.scrollTop = node.scrollHeight;
+        });
+      }
+    });
+
+    observer.observe(feed);
+
+    return () => {
+      observer.disconnect();
+    };
+  }, [isEventFeedNearBottom]);
 
   const selectedProvider =
     snapshot.providers.find((provider) => provider.id === selectedProviderId) || snapshot.providers[0];
@@ -671,6 +708,20 @@ export default function App() {
     return thread;
   }
 
+  async function handleDeleteProvider(providerId:string) {
+    if (!providerId || providerId.trim().length < 1) {
+      setStatusMessage("Provider ID required.");
+      return;
+    }
+    // try {
+      await desktopApi.deleteProvider(providerId);
+      setStatusMessage("Provider deleted.");
+    // } catch (error) {
+    //   // console.log(`error: ${JSON.stringify(error)}`);
+    //   setStatusMessage(error instanceof Error ? error.message : "Failed to delete provider.");
+    // }
+  }
+
   async function handleSaveProvider() {
     if (!providerForm.label || !providerForm.endpoint) {
       setStatusMessage("Provider label and endpoint are required.");
@@ -679,6 +730,7 @@ export default function App() {
 
     try {
       const provider = await desktopApi.saveProvider({
+        id: providerForm.id && providerForm.id.trim().length > 0 ? providerForm.id : undefined,
         label: providerForm.label,
         endpoint: providerForm.endpoint,
         defaultModel: providerForm.defaultModel,
@@ -687,6 +739,7 @@ export default function App() {
         enabled: true
       });
       setProviderForm({
+        id: "",
         label: "",
         endpoint: "",
         defaultModel: "",
@@ -1102,7 +1155,7 @@ export default function App() {
                   retryDisabled={hasActiveRun}
                 />
               ) : null}
-              <div className="event-feed">
+              <div className="event-feed" ref={eventFeedRef}>
                 {visibleTimelineEvents.map((event) => (
                   <RunEventCard key={event.id} event={event} run={runs.find((run) => run.id === event.runId)} />
                 ))}
@@ -1241,6 +1294,7 @@ export default function App() {
                 <label className="composer-select">
                   <StackIcon />
                   <select
+                    className="composer-select"
                     value={selectedModel}
                     onChange={(event) => {
                       const model = event.target.value;
@@ -1249,7 +1303,12 @@ export default function App() {
                   >
                     {discoveredModels.length ? (
                       <div className="model-chip-row">
-                        {discoveredModels.slice(0, 8).map((model) => (
+                        {/* {discoveredModels.slice(0, 8).map((model) => (
+                          <option key={model} value={model}>
+                            {model}
+                          </option>
+                        ))} */}
+                        {discoveredModels.map((model) => (
                           <option key={model} value={model}>
                             {model}
                           </option>
@@ -1443,6 +1502,7 @@ export default function App() {
                 <div className="drawer-actions">
                   <button onClick={handleSaveProvider}>Save provider</button>
                 </div>
+                <input type="hidden" value={providerForm.id} />
 
                 {providerTestMessage ? <p className="panel-note">{providerTestMessage}</p> : null}
 
@@ -1519,8 +1579,7 @@ export default function App() {
                 </div>
 
                 <div className="drawer-section-head">
-                  <span>Available providers</span>
-                  <span>{snapshot.providers.length}</span>
+                  <span>Available providers ({snapshot.providers.length})</span>
                 </div>
 
                 <div className="drawer-list">
@@ -1532,7 +1591,7 @@ export default function App() {
                       <div className="provider-card-head">
                         <div>
                           <strong>{provider.label}</strong>
-                          <span>{provider.defaultModel || "No default model yet"}</span>
+                          <span> - {provider.defaultModel || "No default model yet"}</span>
                         </div>
                         <span className="provider-kind">{humanizeProviderKind(provider.kind)}</span>
                       </div>
@@ -1543,6 +1602,25 @@ export default function App() {
                         </button>
                         <button className="ghost-button" onClick={() => handleProviderTest(provider.id)}>
                           Test
+                        </button>
+                        <button className="ghost-button" onClick={() => {
+                          setProviderForm(({
+                            id: provider.id,
+                            label: provider.label,
+                            endpoint: provider.endpoint,
+                            defaultModel: provider.defaultModel,
+                            kind: provider.kind,
+                            apiKeyRef: provider.apiKeyRef || ""
+                          }));
+                          document.querySelector(".drawer-body")?.scrollTo({
+                            top: 0,
+                            behavior: "smooth",
+                          });
+                        }}>
+                          Edit
+                        </button>
+                        <button className="ghost-button" onClick={() => handleDeleteProvider(provider.id)}>
+                          Delete
                         </button>
                       </div>
                       {providerModels[provider.id]?.length ? (

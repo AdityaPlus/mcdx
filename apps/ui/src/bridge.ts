@@ -57,6 +57,7 @@ export interface DesktopApi {
   cancelRun(runId: string): Promise<import("@mcodex/shared").Run>;
   retryRun(runId: string): Promise<import("@mcodex/shared").Run>;
   saveProvider(input: SaveProviderInput): Promise<import("@mcodex/shared").ProviderProfile>;
+  deleteProvider(input: string): Promise<void>;
   saveSettings(input: SaveSettingsInput): Promise<Snapshot["settings"]>;
   testProvider(providerId: string): Promise<ProviderTestResult>;
   resolveApproval(input: ResolveApprovalInput): Promise<void>;
@@ -355,6 +356,13 @@ function createMockApi(): DesktopApi {
       publishSnapshot();
       return provider;
     },
+    async deleteProvider(input) {
+      snapshot = {
+        ...snapshot,
+        providers: snapshot.providers.filter((entry) => entry.id !== input)
+      };
+      publishSnapshot();
+    },
     async saveSettings(input) {
       snapshot = {
         ...snapshot,
@@ -468,6 +476,9 @@ function createUnavailableApi(): DesktopApi {
       throw new Error("Desktop bridge unavailable.");
     },
     async saveProvider() {
+      throw new Error("Desktop bridge unavailable.");
+    },
+    async deleteProvider() {
       throw new Error("Desktop bridge unavailable.");
     },
     async saveSettings() {

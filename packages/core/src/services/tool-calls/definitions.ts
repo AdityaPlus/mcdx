@@ -1,6 +1,7 @@
 import type { WorkspaceService } from "../workspace-service.js";
 import type { WorktreeManager } from "../worktree-manager.js";
 import type { CommandRunner } from "../command-runner.js";
+import type { CodeIntelligenceService } from "../code-intelligence/index.js";
 
 export interface ToolDefinition {
   name: string;
@@ -30,40 +31,59 @@ export interface ToolExecutionContext {
   workspace: WorkspaceService;
   worktree: WorktreeManager;
   commandRunner: CommandRunner;
+  codeIntelligence?: CodeIntelligenceService;
   dataDir: string;
   abortSignal?: AbortSignal;
 }
 
 const FILESYSTEM_TOOLS: ToolDefinition[] = [
   {
-    "name": "read_file",
-    "description": "A unified tool to explore files. Use 'outline' to see a file's structure (functions, classes). Use 'search' to find specific variables or strings to get their line numbers. Use 'read' to view specific line ranges. Use 'read_full' to view full content from the file. When the task requires holistic understanding of the file, reading the entire file is acceptable. When the task is focused on a specific feature, symbol, error, or behavior, read only the relevant sections.",
-    "parameters": {
-      "type": "object",
-      "properties": {
-        "path": {
-          "type": "string",
-          "description": "The path to the file."
-        },
-        "action": {
-          "type": "string",
-          "enum": ["outline", "read", "read_full", "search"],
-          "description": "The action to perform. 'outline' gets the file structure, 'read' gets specific lines, 'read_full' gets whole file content, 'search' finds strings."
-        },
-        "start_line": {
-          "type": "number",
-          "description": "Required if action is 'read'. The line number to start reading from."
-        },
-        "end_line": {
-          "type": "number",
-          "description": "Required if action is 'read'. The line number to end reading at (max 150 lines from start)."
-        },
-        "query": {
-          "type": "string",
-          "description": "Required if action is 'search'. The string or regex to search for."
+    name: "semantic_search",
+    description: "Search the entire codebase using AST-aware semantic similarity. Use this to find where specific logic, functions, or configurations live based on natural language meaning.",
+    parameters: {
+      type: "object",
+      properties: {
+        query: { 
+          type: "string", 
+          description: "Natural language query or code snippet (e.g., 'where are user auth tokens validated?')" 
         }
       },
-      "required": ["path", "action"]
+      required: ["query"]
+    }
+  },
+  {
+    // Use 'read' to view specific line ranges. // description
+    //  When the task requires holistic understanding of the file, reading the entire file is acceptable. When the task is focused on a specific feature, symbol, error, or behavior, read only the relevant sections. // description
+    name: "read_file",
+    description: "A unified tool to explore files. Use 'outline' to see a file's structure (functions, classes). Use 'search' to find specific variables or strings to get their line numbers. Use 'read_full' to view full content from the file.",
+    parameters: {
+      type: "object",
+      properties: {
+        path: {
+          type: "string",
+          description: "The path to the file."
+        },
+        // "read", // enum
+        //  'read' gets specific lines, // description
+        action: {
+          type: "string",
+          enum: ["outline", "read_full", "search"],
+          description: "The action to perform. 'outline' gets the file structure, 'read_full' gets whole file content, 'search' finds strings."
+        },
+        start_line: {
+          type: "number",
+          description: "Required if action is 'read'. The line number to start reading from."
+        },
+        end_line: {
+          type: "number",
+          description: "Required if action is 'read'. The line number to end reading at (max 150 lines from start)."
+        },
+        query: {
+          type: "string",
+          description: "Required if action is 'search'. The string or regex to search for."
+        }
+      },
+      required: ["path", "action"]
     }
   },
   {
@@ -127,7 +147,7 @@ const FILESYSTEM_TOOLS: ToolDefinition[] = [
   {
     name: "search_files",
     description:
-      "Search file contents in the workspace for lines matching a regex pattern. Returns file paths and matching lines with context. Use to find where code is defined, used, or where bugs might be.",
+      "Search file contents in the workspace for lines matching a regex pattern. Returns file paths and matching lines with context. For definitions, references, rename impact, or dependency navigation, prefer the code intelligence tools first and use this as a text-search fallback.",
     parameters: {
       type: "object",
       properties: {
@@ -307,6 +327,129 @@ const EXECUTION_TOOLS: ToolDefinition[] = [
   }
 ];
 
+const CODE_INTELLIGENCE_TOOLS: ToolDefinition[] = [
+  {
+    name: "code_index",
+    description:
+      "Build or refresh the persistent code intelligence index for the workspace. Use this before symbol navigation if freshness matters. The index maps files, symbols, definitions, references, imports, and dependency edges.",
+    parameters: {
+      type: "object",
+      properties: {
+        force_refresh: {
+          type: "boolean",
+          description: "Reparse every indexed file instead of reusing unchanged content hashes (default: false)"
+        },
+        max_files: {
+          type: "number",
+          description: "Maximum workspace files to scan for indexing (default: 5000)"
+        }
+      },
+      required: []
+    }
+  },
+  {
+    name: "code_search_symbols",
+    description:
+      "Search the precomputed symbol index by name, qualified name, kind, language, or file. Prefer this over repo-wide text search when looking for classes, functions, variables, exported values, or modules.",
+    parameters: {
+      type: "object",
+      properties: {
+        query: { type: "string", description: "Symbol name, qualified name, or file/name fragment" },
+        kind: {
+          type: "string",
+          enum: ["class", "interface", "type", "enum", "function", "method", "constructor", "variable", "constant", "property", "module", "unknown"],
+          description: "Optional symbol kind filter"
+        },
+        language: { type: "string", description: "Optional language filter, such as TypeScript, Python, Go, Rust, Java, Kotlin, C#, Swift, Ruby, or PHP" },
+        path: { type: "string", description: "Optional workspace-relative file path filter" },
+        limit: { type: "number", description: "Maximum symbols to return (default: 50)" }
+      },
+      required: []
+    }
+  },
+  {
+    name: "code_definition",
+    description:
+      "Go to definition using the symbol index. Query by symbol name, symbol_id, or a file position (path + line + column). Returns declaration locations without reading entire files.",
+    parameters: {
+      type: "object",
+      properties: {
+        symbol: { type: "string", description: "Symbol name or qualified name" },
+        symbol_id: { type: "string", description: "Exact symbol id returned by code_search_symbols or another code intelligence tool" },
+        path: { type: "string", description: "Workspace-relative file path for a usage position" },
+        line: { type: "number", description: "1-based line number for a usage position" },
+        column: { type: "number", description: "1-based column number for a usage position" },
+        include_ambiguous: { type: "boolean", description: "Return all matching definitions when name lookup is ambiguous (default: false)" }
+      },
+      required: []
+    }
+  },
+  {
+    name: "code_references",
+    description:
+      "Find usages/references for an indexed symbol. Query by symbol name, symbol_id, or file position. Prefer this over search_files for rename impact analysis and cross-file navigation.",
+    parameters: {
+      type: "object",
+      properties: {
+        symbol: { type: "string", description: "Symbol name or qualified name" },
+        symbol_id: { type: "string", description: "Exact symbol id" },
+        path: { type: "string", description: "Workspace-relative file path for a usage position" },
+        line: { type: "number", description: "1-based line number for a usage position" },
+        column: { type: "number", description: "1-based column number for a usage position" },
+        include_definition: { type: "boolean", description: "Include the declaration location in the result (default: false)" },
+        include_ambiguous: { type: "boolean", description: "Allow ambiguous name lookup (default: false)" },
+        limit: { type: "number", description: "Maximum references to return (default: 200)" }
+      },
+      required: []
+    }
+  },
+  {
+    name: "code_file_symbols",
+    description:
+      "Return all indexed symbols, imports, and structural outline data for one file. Prefer this over read_file outline for supported code files.",
+    parameters: {
+      type: "object",
+      properties: {
+        path: { type: "string", description: "Workspace-relative file path" }
+      },
+      required: ["path"]
+    }
+  },
+  {
+    name: "code_dependencies",
+    description:
+      "Inspect dependency edges. For a file, returns outgoing imports and incoming dependents. For a symbol, returns symbol-level dependencies and optionally dependent symbols.",
+    parameters: {
+      type: "object",
+      properties: {
+        path: { type: "string", description: "Workspace-relative file path" },
+        symbol: { type: "string", description: "Symbol name or qualified name" },
+        symbol_id: { type: "string", description: "Exact symbol id" },
+        include_dependents: { type: "boolean", description: "Include incoming dependents (default: true)" }
+      },
+      required: []
+    }
+  },
+  {
+    name: "code_rename_preview",
+    description:
+      "Preview a safe indexed rename across the repository. This does not edit files; it returns exact ranges grouped by file so the agent can review or patch deliberately.",
+    parameters: {
+      type: "object",
+      properties: {
+        symbol: { type: "string", description: "Symbol name or qualified name" },
+        symbol_id: { type: "string", description: "Exact symbol id" },
+        path: { type: "string", description: "Workspace-relative file path for a usage position" },
+        line: { type: "number", description: "1-based line number for a usage position" },
+        column: { type: "number", description: "1-based column number for a usage position" },
+        new_name: { type: "string", description: "Replacement identifier" },
+        include_ambiguous: { type: "boolean", description: "Allow ambiguous name lookup (default: false)" }
+      },
+      required: ["new_name"]
+    }
+  }
+];
+
 const GIT_TOOLS: ToolDefinition[] = [
   {
     name: "git_diff",
@@ -452,27 +595,28 @@ const BROWSER_TOOLS: ToolDefinition[] = [
 
 const FINISH_TASK_TOOLS: ToolDefinition[] = [
   {
-    "name": "finish_task",
-    "description": "Call this tool IMMEDIATELY when you have achieved the user's goal, found the answer, or if you realize you cannot complete the task. This stops the execution loop.",
-    "parameters": {
-      "type": "object",
-      "properties": {
-        "success": {
-          "type": "boolean",
-          "description": "True if the task was completed successfully, false if you are stuck."
+    name: "finish_task",
+    description: "Call this tool IMMEDIATELY when you have achieved the user's goal, found the answer, or if you realize you cannot complete the task. This stops the execution loop.",
+    parameters: {
+      type: "object",
+      properties: {
+        success: {
+          type: "boolean",
+          description: "True if the task was completed successfully, false if you are stuck."
         },
-        "final_summary": {
-          "type": "string",
-          "description": "A detailed explanation of what you did, the answer, or why you failed."
+        final_summary: {
+          type: "string",
+          description: "A detailed explanation of what you did, the answer, or why you failed."
         }
       },
-      "required": ["success", "final_summary"]
+      required: ["success", "final_summary"]
     }
   }
 ];
 
 export const ALL_TOOLS: ToolDefinition[] = [
   ...FILESYSTEM_TOOLS,
+  ...CODE_INTELLIGENCE_TOOLS,
   ...EXECUTION_TOOLS,
   ...GIT_TOOLS,
   ...BROWSER_TOOLS,
@@ -484,6 +628,7 @@ export const TOOL_DEFINITIONS_BY_CATEGORY: Record<
   ToolDefinition[]
 > = {
   filesystem: FILESYSTEM_TOOLS,
+  code_intelligence: CODE_INTELLIGENCE_TOOLS,
   execution: EXECUTION_TOOLS,
   git: GIT_TOOLS,
   browser: BROWSER_TOOLS,

@@ -83,7 +83,8 @@ async function createMainWindow(): Promise<void> {
     show: false,
     title: "mCodex",
     webPreferences: {
-      preload: path.join(__dirname, "../preload.cjs"),
+      // preload: path.join(__dirname, "../preload.cjs"),
+      preload: path.join(__dirname, "preload.js"),
       contextIsolation: true,
       nodeIntegration: false,
       sandbox: false
@@ -264,6 +265,7 @@ function registerIpcHandlers(): void {
   ipcMain.handle("mcodex:cancelRun", (_event, runId: string) => core?.cancelRun(runId));
   ipcMain.handle("mcodex:retryRun", (_event, runId: string) => core?.retryRun(runId));
   ipcMain.handle("mcodex:saveProvider", (_event, input: SaveProviderInput) => core?.saveProvider(input));
+  ipcMain.handle("mcodex:deleteProvider", (_event, input: string) => core?.deleteProvider(input));
   ipcMain.handle("mcodex:saveSettings", (_event, input: SaveSettingsInput) => core?.saveSettings(input));
   ipcMain.handle("mcodex:testProvider", (_event, providerId: string) => core?.testProvider(providerId));
   ipcMain.handle("mcodex:resolveApproval", (_event, input: ResolveApprovalInput) => core?.resolveApproval(input));

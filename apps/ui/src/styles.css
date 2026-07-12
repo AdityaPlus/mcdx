@@ -1281,6 +1281,12 @@ svg {
   padding: 0 0.68rem;
 }
 
+.composer-select select option {
+  /* Transparency will fail here. Use a solid fallback color. */
+  background-color: #2a2a2a;  
+  color: var(--muted);
+}
+
 .composer-pill {
   color: var(--text);
 }

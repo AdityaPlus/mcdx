@@ -60,6 +60,27 @@ const handler: ToolHandler = async (args, context) => {
   // ACTION: OUTLINE
   // ==========================================
   if (action === "outline") {
+    if (context.codeIntelligence) {
+      try {
+        const indexed = await context.codeIntelligence.getFileSymbols(context.workspacePath, normalizedPath);
+        if (indexed.file && indexed.symbols.length > 0) {
+          return {
+            tool: "read_file",
+            content: [
+              `Indexed outline of ${normalizedPath} (${lines.length} total lines, ${indexed.file.language}):`,
+              "",
+              ...indexed.symbols.map((symbol) => {
+                const container = symbol.containerName ? ` in ${symbol.containerName}` : "";
+                return `${symbol.selectionRange.startLine} | ${symbol.kind} ${symbol.qualifiedName}${container} refs=${symbol.referenceCount} id=${symbol.id}`;
+              })
+            ].join("\n")
+          };
+        }
+      } catch {
+        // Fall back to the lightweight textual outline below.
+      }
+    }
+
     const outline: string[] = [];
     for (let i = 0; i < lines.length; i++) {
       const line = lines[i];

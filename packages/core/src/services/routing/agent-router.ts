@@ -3,6 +3,7 @@ import type { ProviderProfile } from "@mcodex/shared";
 import type { ChatMessage, ProviderRegistry, ToolCallRequest, ToolCallResult } from "../provider-registry.js";
 import type { ToolRegistry } from "../tool-calls/registry.js";
 import type { ContextWindowManager } from "../context/manager.js";
+import { CommandRunner } from "../command-runner.js";
 
 export type AgentType =
   | "coder_agent"
@@ -284,6 +285,29 @@ export class AgentRouter {
       const call = toolCalls[0];
       try {
         const args = JSON.parse(call.arguments) || {};
+        if (call.name === "semantic_search") {
+          try {
+            // Escape the query for the shell
+            const safeQuery = args.query.replace(/"/g, '\\"');
+            
+            // Execute the CocoIndex CLI using your existing CommandRunner.
+            // CocoIndex automatically handles incremental re-indexing before searching.
+            const result = await new CommandRunner().run(`ccc search "${safeQuery}"`, context.workspacePath);
+            
+            return [{
+              tool_call_id: call.id, tool: call.name,
+              content: result.combined || "No relevant code found.", isError: !result.success
+            }];
+          } catch (error) {
+            const message = error instanceof Error ? error.message : "Unknown error";
+            return [{
+              tool_call_id: call.id, tool: call.name,
+              content: `[${call.name}] Tool execution error: ${message}`, isError: true
+            }];
+          }
+        }
+
+
         const execution = await tools.execute(call.name, args);
         throwIfAborted(signal);
         return [{
@@ -309,6 +333,27 @@ export class AgentRouter {
         throwIfAborted(signal);
         try {
           const args = JSON.parse(call.arguments) || {};
+          if (call.name === "semantic_search") {
+            try {
+              // Escape the query for the shell
+              const safeQuery = args.query.replace(/"/g, '\\"');
+              
+              // Execute the CocoIndex CLI using your existing CommandRunner.
+              // CocoIndex automatically handles incremental re-indexing before searching.
+              const result = await new CommandRunner().run(`ccc search "${safeQuery}"`, context.workspacePath);
+              
+              return {
+                tool_call_id: call.id, tool: call.name,
+                content: result.combined || "No relevant code found.", isError: !result.success
+              } as ToolCallResult;
+            } catch (error) {
+              const message = error instanceof Error ? error.message : "Unknown error";
+              return {
+                tool_call_id: call.id, tool: call.name,
+                content: `[${call.name}] Tool execution error: ${message}`, isError: true
+              } as ToolCallResult;
+            }
+          }
           const execution = await tools.execute(call.name, args);
           throwIfAborted(signal);
           return {
@@ -500,26 +545,38 @@ async runMultiTurnStreaming(params: {
     const { agentType, provider, model, context, contextManager, tools, maxTurns = 20, onChunk, signal } = params;
 
     const systemPrompt = this._buildAgentPrompt({ agentType, provider, model, context });
-    let messages = contextManager.getMessages();
+    const messages: ChatMessage[] = contextManager.getMessages();
     let turnCount = 0;
-    const toolResultCache = this._seedToolResultCache(messages);
+    // const toolResultCache = this._seedToolResultCache(messages);
 
     console.log("\n");
     console.log("INIT Message Chars:", JSON.stringify(messages).length);
     console.log("INIT System prompt chars:", JSON.stringify(systemPrompt).length);
+    console.log();
 
     let result: Awaited<ReturnType<typeof this.providerRegistry.generateWithToolsStreaming>> | undefined;
+
+    const toolStateMap = new Map<string, ChatMessage>();
 
     for (let turn = 0; turn < maxTurns; turn++) {
       throwIfAborted(signal);
       turnCount++;
       const toolsDef = tools.getDefinitions() as unknown as Record<string, unknown>[];
-      const runtimePrompt = this._buildRuntimePrompt(systemPrompt, toolResultCache);
+      // const runtimePrompt = this._buildRuntimePrompt(systemPrompt, toolResultCache);
+
+      let currentTurnMessages = [...messages];
+      for (const messagePair of toolStateMap.values()) {
+        currentTurnMessages.push(messagePair);
+      }
+
+      console.log(`Turn ${turn} messages chars: ${JSON.stringify(currentTurnMessages).length}`);
+      console.log();
 
       result = await this.providerRegistry.generateWithToolsStreaming(
-        provider, model, runtimePrompt, messages, toolsDef, maxTurns, onChunk, signal
+        provider, model, systemPrompt, currentTurnMessages, toolsDef, maxTurns, onChunk, signal
       );
       throwIfAborted(signal);
+
 
       if (!result.needsToolResults || !result.toolCalls || result.toolCalls.length < 1) {
         return { ...result, agentType, onChunk };
@@ -551,36 +608,47 @@ async runMultiTurnStreaming(params: {
         signal
       });
 
-      const toolMessages: ChatMessage[] = [];
+      // const toolMessages: ChatMessage[] = [];
 
-      toolMessages.push(this._buildAssistantToolCallMessage(result.toolCalls));
+      // toolMessages.push(this._buildAssistantToolCallMessage(result.toolCalls));
 
-      for (const tc of result.toolCalls) {
-        console.log(`Tool calls: ${tc.name} ${tc.arguments}`);
-      }
 
       for (const tr of toolResults) {
         const tc = result.toolCalls.find(c => c.id === tr.tool_call_id);
-        const content = this._compactRepeatedToolResult({
-          toolCall: tc,
-          toolResult: tr,
-          cache: toolResultCache,
-          contextManager,
-          turn: turnCount
-        });
+        if(!tc) continue;
+        // const content = this._compactRepeatedToolResult({
+        //   toolCall: tc,
+        //   toolResult: tr,
+        //   cache: toolResultCache,
+        //   contextManager,
+        //   turn: turnCount
+        // });
+        
+        const parsedArgs = JSON.parse(tc.arguments || "{}");
+        let keySign: string = `${tc.name}::${parsedArgs.action || "NA"}::${parsedArgs.path || "NA"}`;
+        // const assistantMsg: ChatMessage = {
+        //   role: "assistant",
+        //   content: `{ name: ${tc.name}, arguments: ${tc.arguments} }`
+        // };
 
-        toolMessages.push({
+        const timeStr = `::${new Date().toLocaleTimeString()}`;
+        const toolMsg: ChatMessage = {
           role: "tool",
-          content,
-          tool_call_id: tr.tool_call_id
-        });
-
+          content: `${keySign}${timeStr}\n${tr.content}`,
+          // tool_call_id: tr.tool_call_id
+        };
+        if(tc.name === "read_file" && parsedArgs.action === "read_full") {
+          toolStateMap.set(keySign, toolMsg);
+        } else {
+          toolStateMap.set(`${keySign}${timeStr}`, toolMsg);
+        }
+        console.log(keySign);
+        console.log();
       }
 
-      contextManager.addMessages(toolMessages);
-      messages = contextManager.getMessages();
-      console.log(`Turn ${turn} messages chars: ${JSON.stringify(messages).length}`);
-      console.log();
+      // contextManager.addMessages(toolMessages);
+      // messages = contextManager.getMessages();
+      
     }
 
     if(result) {
@@ -665,6 +733,7 @@ async runMultiTurnStreaming(params: {
       "",
       "# Loaded File Results",
       "These read_file results are already present earlier in the conversation. Prefer using them instead of rereading the same file or range. Reread only when you need to verify changes after an edit.",
+      "Adhere to user request.",
       loadedFiles.join("\n")
     ].join("\n");
   }
@@ -756,13 +825,29 @@ async runMultiTurnStreaming(params: {
     const { agentType, model, context } = params;
     // const basePrompt = AGENT_PROMPTS[agentType] || AGENT_PROMPTS.router_fallback;
     // const basePrompt = AGENT_PROMPTS[agentType] || AGENT_PROMPTS.universal_agent;
-    const basePrompt = AGENT_PROMPTS.universal_agent;
+    // const basePrompt = AGENT_PROMPTS.universal_agent;
+
+    const basePrompt = `You are an autonomous software engineering agent.
+
+PRIMARY OBJECTIVE
+* Solve the user's task correctly.
+* Prefer completion over endless investigation.
+* Minimize unnecessary tool calls and context growth.
+
+WORKFLOW
+1. Understand the task.
+2. Use \`semantic_search\` FIRST to find relevant code by meaning, rather than blindly listing files or grepping.
+3. Form a hypothesis.
+4. Execute the next highest-value action.
+5. Verify results.
+6. Finish.
+`;
 
     const sections = [
       basePrompt,
-      "",
-      "# Current Goal",
-      context.goal,
+      // "",
+      // "# Current Goal",
+      // context.goal,
       "",
       "# Project Context",
       context.projectContext || "(not available)",
@@ -777,10 +862,10 @@ async runMultiTurnStreaming(params: {
       context.fileContext || "(not available)",
       "",
       "# Available Tools",
-      "Use the tool schemas supplied with this request. Read before editing, patch targeted changes, and run focused validation.",
+      "Use the tool schemas supplied with this request. ALWAYS start broad investigations with \`semantic_search\` before reading specific files. Read before editing, patch targeted changes, and run focused validation.",
       "",
       "# Instructions",
-      "Always read files before modifying them. Keep changes focused and minimal. Prefer patch_file for small edits to existing files.",
+      "Keep changes focused. Prefer patch_file for small edits to existing files.",
       "When executing commands, stay within the workspace directory."
     ];
 
