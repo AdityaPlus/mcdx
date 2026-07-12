@@ -1,5 +1,5 @@
 {
-  "name": "@mcodex/desktop",
+  "name": "@codenoker/desktop",
   "version": "0.1.0",
   "private": true,
   "type": "module",
@@ -15,8 +15,8 @@
     "typecheck": "tsc -p tsconfig.json"
   },
   "dependencies": {
-    "@mcodex/core": "0.1.0",
-    "@mcodex/shared": "0.1.0"
+    "@codenoker/core": "0.1.0",
+    "@codenoker/shared": "0.1.0"
   },
   "devDependencies": {
     "cross-env": "^10.0.0",
@@ -25,8 +25,8 @@
     "wait-on": "^8.0.3"
   },
   "build": {
-    "appId": "com.mcodex.desktop",
-    "productName": "mCodex",
+    "appId": "com.codenoker.desktop",
+    "productName": "CodeNoker",
     "electronVersion": "41.1.1",
     "directories": {
       "output": "release"
@@ -44,7 +44,7 @@
     ],
     "win": {
       "icon": "build/icon.ico",
-      "artifactName": "mCodex-${version}-Setup.${ext}",
+      "artifactName": "CodeNoker-${version}-Setup.${ext}",
       "target": [
         "nsis"
       ],

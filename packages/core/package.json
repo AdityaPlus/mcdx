@@ -1,5 +1,5 @@
 {
-  "name": "@mcodex/core",
+  "name": "@codenoker/core",
   "version": "0.1.0",
   "private": true,
   "type": "module",
@@ -10,6 +10,6 @@
     "typecheck": "tsc -b"
   },
   "dependencies": {
-    "@mcodex/shared": "0.1.0"
+    "@codenoker/shared": "0.1.0"
   }
 }

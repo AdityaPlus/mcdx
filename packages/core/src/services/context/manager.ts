@@ -1,6 +1,6 @@
 import type { ChatMessage } from "../provider-registry.js";
 import type { WorkspaceService } from "../workspace-service.js";
-import type { FileInsight, ProjectContext, ThreadMemory } from "@mcodex/shared";
+import type { FileInsight, ProjectContext, ThreadMemory } from "@codenoker/shared";
 
 // ── Token-aware budget constants ────────────────────────────────────────────
 // Approximate chars per token by role (UTF-8 average for code/JSON)

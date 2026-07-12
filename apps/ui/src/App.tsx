@@ -14,7 +14,7 @@ import type {
   RunSummaryRecord,
   Snapshot,
   Thread
-} from "@mcodex/shared";
+} from "@codenoker/shared";
 import { bridgeMode, desktopApi } from "./bridge";
 import { DiffRenderer } from "./components/DiffRenderer";
 import "./styles.css";
@@ -29,7 +29,7 @@ function getDiffCacheKey(runId: string, reason: string): DiffCacheKey {
   return `${runId}:${reason.slice(0, 40)}`;
 }
 
-type PanelKey = "workspace" | "providers" | "approvals" | "artifacts" | "filetree" | null;
+type PanelKey = "workspace" | "providers" | "approvals" | "artifacts" | "filetree" | "llama" | null;
 
 const emptySnapshot: Snapshot = {
   projects: [],
@@ -125,6 +125,8 @@ export default function App() {
   const [hasUnreadEvents, setHasUnreadEvents] = useState(false);
   const [isEventFeedNearBottom, setIsEventFeedNearBottom] = useState(true);
   const [attachments, setAttachments] = useState<Array<{ name: string; kind: string; mimeType: string; data: string; size: number }>>([]);
+  const [llamaLogs, setLlamaLogs] = useState<string[]>([]);
+  const [llamaArgsString, setLlamaArgsString] = useState("");
   const deferredThreadSearch = useDeferredValue(threadSearch).trim().toLowerCase();
   const deferredArtifactSearch = useDeferredValue(artifactSearch).trim().toLowerCase();
   const containerRef = useRef<HTMLDivElement | null>(null);
@@ -215,9 +217,18 @@ export default function App() {
       });
     });
 
+    const unsubscribeLlama = desktopApi.onLlamaLog((log) => {
+      setLlamaLogs((current) => [...current, log].slice(-200));
+    });
+
+    void desktopApi.getLlamaArgs().then(args => {
+      setLlamaArgsString(args.join(" "));
+    });
+
     return () => {
       unsubscribeSnapshot();
       unsubscribeEvent();
+      unsubscribeLlama();
     };
   }, []);
 
@@ -619,6 +630,12 @@ export default function App() {
     setAttachments(prev => prev.filter((_, i) => i !== index));
   }
 
+  async function handleRestartLlama() {
+    const args = llamaArgsString.split(" ").filter(s => s.trim().length > 0);
+    setLlamaLogs(prev => [...prev, "\n[UI] Restarting AI server with user arguments...\n"]);
+    await desktopApi.restartLlama(args);
+  }
+
   function isImageFile(name: string): boolean {
     const ext = name.split(".").pop()?.toLowerCase() || "";
     return ["png", "jpg", "jpeg", "gif", "svg", "ico", "webp", "bmp", "heic", "tiff"].includes(ext);
@@ -835,7 +852,7 @@ export default function App() {
 
   async function handleDeleteProject(project: Project) {
     const confirmed = window.confirm(
-      `Delete project "${project.name}" from mCodex? This removes its thread, runs, events, approvals, and artifacts from app state, but does not delete files in the workspace folder.`
+      `Delete project "${project.name}" from CodeNoker? This removes its thread, runs, events, approvals, and artifacts from app state, but does not delete files in the workspace folder.`
     );
 
     if (!confirmed) {
@@ -936,8 +953,8 @@ export default function App() {
             <CodexMarkIcon />
           </button>
           <div className="brand-copy">
-            <strong>mCodex</strong>
-            <span>{selectedProvider?.label || "Choose provider"}</span>
+            <strong>CodeNoker</strong>
+            <span>{selectedProvider?.label || "Local AI"}</span>
           </div>
         </div>
 
@@ -1012,9 +1029,9 @@ export default function App() {
         </section>
 
         <div className="sidebar-footer">
-          <button className="footer-link" onClick={() => setActivePanel("providers")}>
-            <SettingsIcon />
-            <span>Settings</span>
+          <button className="footer-link" onClick={() => setActivePanel("llama")}>
+            <ActivityIcon />
+            <span>AI Server</span>
           </button>
           <div className="footer-status">
             <span>{formatBridgeLabel(bridgeMode)}</span>
@@ -1051,20 +1068,20 @@ export default function App() {
               <FolderIcon />
             </ToolbarButton>
             <ToolbarButton
+              label="AI Server"
+              active={activePanel === "llama"}
+              badge={undefined}
+              onClick={() => setActivePanel("llama")}
+            >
+              <ActivityIcon />
+            </ToolbarButton>
+            <ToolbarButton
               label="Approvals"
               active={activePanel === "approvals"}
               badge={approvals.length || undefined}
               onClick={() => setActivePanel("approvals")}
             >
               <ShieldIcon />
-            </ToolbarButton>
-            <ToolbarButton
-              label="Providers"
-              active={activePanel === "providers"}
-              badge={undefined}
-              onClick={() => setActivePanel("providers")}
-            >
-              <SparklesIcon />
             </ToolbarButton>
             <ToolbarButton
               label="Workspace intelligence"
@@ -1263,14 +1280,14 @@ export default function App() {
               }}
               placeholder={
                 selectedProject
-                  ? "Ask mCodex anything, describe a feature, or request a review..."
+                  ? "Ask CodeNoker anything, describe a feature, or request a review..."
                   : "Choose a workspace and describe what you want to build..."
               }
               style={{ resize: "none" }}
             />
 
             <div className="composer-toolbar">
-              <div className="composer-controls">
+              <div className="composer-controls" style={{ display: "none" }}>
 
                 <label className="composer-select">
                   <SparklesIcon />
@@ -1383,7 +1400,7 @@ export default function App() {
         >
           <header className="drawer-header">
             <div>
-              <p className="drawer-kicker">mCodex</p>
+              <p className="drawer-kicker">CodeNoker</p>
               <h2>{getDrawerTitle(activePanel)}</h2>
             </div>
             <button className="mini-icon-button" onClick={() => setActivePanel(null)} aria-label="Close panel">
@@ -1433,6 +1450,58 @@ export default function App() {
                   <button onClick={handleCreateProject}>Add project</button>
                 </div>
 
+              </section>
+            ) : null}
+
+            {activePanel === "llama" ? (
+              <section className="drawer-section">
+                <header className="drawer-header">
+                  <div className="drawer-header-title">
+                    <ActivityIcon />
+                    <h3>Local AI Server Progress</h3>
+                  </div>
+                  <button className="mini-icon-button" onClick={() => setActivePanel(null)}>
+                    <CloseIcon />
+                  </button>
+                </header>
+
+                <div className="drawer-grid" style={{ marginBottom: "16px" }}>
+                  <label className="drawer-field drawer-field-wide">
+                    <span>Server Command Arguments</span>
+                    <div style={{ display: "flex", gap: "8px" }}>
+                      <input
+                        style={{ flex: 1 }}
+                        value={llamaArgsString}
+                        onChange={(e) => setLlamaArgsString(e.target.value)}
+                        placeholder="e.g. --model models/model.gguf --n-gpu-layers 99"
+                      />
+                      <button onClick={handleRestartLlama}>
+                        Restart Server
+                      </button>
+                    </div>
+                  </label>
+                </div>
+
+                <div
+                  className="llama-terminal"
+                  style={{
+                    background: "#000",
+                    color: "#0f0",
+                    padding: "16px",
+                    fontFamily: "monospace",
+                    fontSize: "12px",
+                    height: "400px",
+                    overflowY: "auto",
+                    whiteSpace: "pre-wrap",
+                    borderRadius: "8px",
+                    border: "1px solid #333"
+                  }}
+                >
+                  {llamaLogs.map((log, i) => (
+                    <div key={i}>{log}</div>
+                  ))}
+                  {llamaLogs.length === 0 && <div style={{ color: "#666" }}>Waiting for llama server logs...</div>}
+                </div>
               </section>
             ) : null}
 

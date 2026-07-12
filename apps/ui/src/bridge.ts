@@ -9,7 +9,7 @@ import type {
   SaveSettingsInput,
   SaveProviderInput,
   Snapshot
-} from "@mcodex/shared";
+} from "@codenoker/shared";
 
 const IMAGE_EXTENSIONS = new Set(["png", "jpg", "jpeg", "gif", "svg", "ico", "webp", "woff2", "ttf", "mp3", "mp4", "wav", "bmp", "heic", "webm"]);
 
@@ -50,13 +50,13 @@ export interface TerminalOutput {
 
 export interface DesktopApi {
   getSnapshot(): Promise<Snapshot>;
-  createProject(input: CreateProjectInput): Promise<import("@mcodex/shared").Project>;
+  createProject(input: CreateProjectInput): Promise<import("@codenoker/shared").Project>;
   deleteProject(projectId: string): Promise<void>;
-  createThread(input: CreateThreadInput): Promise<import("@mcodex/shared").Thread>;
-  createRun(input: CreateRunInput): Promise<import("@mcodex/shared").Run>;
-  cancelRun(runId: string): Promise<import("@mcodex/shared").Run>;
-  retryRun(runId: string): Promise<import("@mcodex/shared").Run>;
-  saveProvider(input: SaveProviderInput): Promise<import("@mcodex/shared").ProviderProfile>;
+  createThread(input: CreateThreadInput): Promise<import("@codenoker/shared").Thread>;
+  createRun(input: CreateRunInput): Promise<import("@codenoker/shared").Run>;
+  cancelRun(runId: string): Promise<import("@codenoker/shared").Run>;
+  retryRun(runId: string): Promise<import("@codenoker/shared").Run>;
+  saveProvider(input: SaveProviderInput): Promise<import("@codenoker/shared").ProviderProfile>;
   deleteProvider(input: string): Promise<void>;
   saveSettings(input: SaveSettingsInput): Promise<Snapshot["settings"]>;
   testProvider(providerId: string): Promise<ProviderTestResult>;
@@ -65,6 +65,7 @@ export interface DesktopApi {
   openPath(targetPath: string): Promise<string>;
   onSnapshot(listener: (snapshot: Snapshot) => void): () => void;
   onEvent(listener: (event: RunEvent) => void): () => void;
+  onLlamaLog(listener: (log: string) => void): () => void;
   startTerminal(input: { command: string; cwd: string; shell?: string; timeoutMs?: number }): Promise<{ success: boolean; error?: string; session: TerminalSession }>;
   writeTerminal(sessionId: string, input: string): Promise<boolean>;
   stopTerminal(sessionId: string): Promise<boolean>;
@@ -75,12 +76,14 @@ export interface DesktopApi {
   browserScreenshot(): Promise<BrowserResult>;
   getBrowserPage(): Promise<{ url: string; title: string; content: string } | null>;
   clearBrowser(): Promise<void>;
+  restartLlama(args?: string[]): Promise<boolean>;
+  getLlamaArgs(): Promise<string[]>;
 }
 
 
 declare global {
   interface Window {
-    mcodex?: DesktopApi;
+    codenoker?: DesktopApi;
   }
 }
 
@@ -128,7 +131,7 @@ function createMockApi(): DesktopApi {
         id: "provider_lm_studio",
         label: "LM Studio",
         kind: "lm-studio",
-        endpoint: "http://localhost:1234/v1",
+        endpoint: "http://127.0.0.1:8123/v1",
         defaultModel: "",
         capabilities: { streaming: true, toolCalls: false, jsonMode: true, vision: false },
         enabled: true
@@ -155,6 +158,7 @@ function createMockApi(): DesktopApi {
 
   const snapshotListeners = new Set<(value: Snapshot) => void>();
   const eventListeners = new Set<(value: RunEvent) => void>();
+  const llamaLogListeners = new Set<(value: string) => void>();
 
   const publishSnapshot = () => {
     for (const listener of snapshotListeners) {
@@ -417,6 +421,12 @@ function createMockApi(): DesktopApi {
     async clearBrowser() {
       return;
     },
+    async restartLlama() {
+      return true;
+    },
+    async getLlamaArgs() {
+      return [];
+    },
     onSnapshot(listener) {
       snapshotListeners.add(listener);
       return () => snapshotListeners.delete(listener);
@@ -424,6 +434,10 @@ function createMockApi(): DesktopApi {
     onEvent(listener) {
       eventListeners.add(listener);
       return () => eventListeners.delete(listener);
+    },
+    onLlamaLog(listener) {
+      llamaLogListeners.add(listener);
+      return () => llamaLogListeners.delete(listener);
     }
   };
 }
@@ -526,20 +540,29 @@ function createUnavailableApi(): DesktopApi {
     async clearBrowser() {
       throw new Error("Desktop bridge unavailable.");
     },
+    async restartLlama() {
+      throw new Error("Desktop bridge unavailable.");
+    },
+    async getLlamaArgs() {
+      throw new Error("Desktop bridge unavailable.");
+    },
     onSnapshot() {
       return () => undefined;
     },
     onEvent() {
       return () => undefined;
+    },
+    onLlamaLog() {
+      return () => undefined;
     }
   };
 }
 
-export const bridgeMode: "live" | "mock" | "missing" = window.mcodex
+export const bridgeMode: "live" | "mock" | "missing" = window.codenoker
   ? "live"
   : isLikelyElectron
     ? "missing"
     : "mock";
 
 export const desktopApi: DesktopApi =
-  window.mcodex ?? (bridgeMode === "mock" ? createMockApi() : createUnavailableApi());
+  window.codenoker ?? (bridgeMode === "mock" ? createMockApi() : createUnavailableApi());

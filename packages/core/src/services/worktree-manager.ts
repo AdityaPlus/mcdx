@@ -1,7 +1,7 @@
 import { mkdir } from "node:fs/promises";
 import path from "node:path";
 import { spawn } from "node:child_process";
-import type { Project, WorkspaceLease } from "@mcodex/shared";
+import type { Project, WorkspaceLease } from "@codenoker/shared";
 import { createId } from "../utils/id.js";
 import { nowIso } from "../utils/time.js";
 

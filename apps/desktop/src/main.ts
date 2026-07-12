@@ -1,8 +1,12 @@
 import { app, BrowserWindow, dialog, ipcMain, Menu, shell } from "electron";
 import type { MenuItemConstructorOptions, OpenDialogOptions } from "electron";
 import path from "node:path";
+import dns from "node:dns";
 import { fileURLToPath } from "node:url";
-import { CodexCore } from "@mcodex/core";
+
+dns.setDefaultResultOrder("ipv4first");
+import { spawn } from "node:child_process";
+import { CodexCore } from "@codenoker/core";
 import type {
   CreateProjectInput,
   CreateRunInput,
@@ -12,17 +16,19 @@ import type {
   SaveSettingsInput,
   SaveProviderInput,
   Snapshot
-} from "@mcodex/shared";
+} from "@codenoker/shared";
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
-const APP_ID = "com.mcodex.desktop";
+const APP_ID = "com.codenoker.desktop";
 
 let mainWindow: BrowserWindow | null = null;
 let core: CodexCore | null = null;
 let handlersRegistered = false;
+let llamaProcess: any = null;
+let currentLlamaArgs: string[] = [];
 
-app.setName("mCodex");
+app.setName("CodeNoker");
 
 if (process.platform === "win32") {
   app.setAppUserModelId(APP_ID);
@@ -57,11 +63,80 @@ process.on("unhandledRejection", (reason) => {
 async function bootstrap(): Promise<void> {
   try {
     await createMainWindow();
+
+    // Default initial args
+    const modelPath = app.isPackaged
+      ? path.join(process.resourcesPath, "models", "local-model.gguf")
+      : path.join(__dirname, "../../../models/local-model.gguf");
+
+    const mModelPath = app.isPackaged
+      ? path.join(process.resourcesPath, "models", "mproj-local-model.gguf")
+      : path.join(__dirname, "../../../models/mproj-local-model.gguf");
+
+    currentLlamaArgs = [
+      "--model", modelPath,
+      "--mmproj", mModelPath,
+      "--n-gpu-layers", "99",
+      "--n-cpu-moe", "40",
+      "--no-mmap",
+      "--mlock",
+      "--ctx-size", "250000",
+      "-np", "1",
+      "--host", "127.0.0.1",
+      "--cache-type-k", "q8_0",
+      "--cache-type-v", "q8_0",
+      "--port", "8123"
+    ];
+
+    startLlamaServer(currentLlamaArgs);
   } catch (error) {
     const message = error instanceof Error ? `${error.message}\n\n${error.stack ?? ""}` : String(error);
-    console.error("Failed to bootstrap mCodex:", error);
-    dialog.showErrorBox("mCodex failed to start", message);
+    console.error("Failed to bootstrap CodeNoker:", error);
+    dialog.showErrorBox("CodeNoker failed to start", message);
     app.quit();
+  }
+}
+
+function startLlamaServer(args: string[]) {
+  if (llamaProcess) {
+    llamaProcess.kill();
+    llamaProcess = null;
+  }
+
+  const isWin = process.platform === "win32";
+  const binName = isWin ? "llama-server.exe" : "llama-server";
+
+  const llamaPath = app.isPackaged
+    ? path.join(process.resourcesPath, "bin", binName)
+    : path.join(__dirname, "../../../bin", binName);
+
+  console.log(`Starting llama server from: ${llamaPath} with args: ${args.join(" ")}`);
+  mainWindow?.webContents.send("codenoker:llama-log", `\n--- Starting server ---\nCommand: ${binName} ${args.join(" ")}\n`);
+
+  try {
+    llamaProcess = spawn(llamaPath, args);
+
+    llamaProcess.stdout.on("data", (data: Buffer) => {
+      const log = data.toString();
+      mainWindow?.webContents.send("codenoker:llama-log", log);
+    });
+
+    llamaProcess.stderr.on("data", (data: Buffer) => {
+      const log = data.toString();
+      mainWindow?.webContents.send("codenoker:llama-log", log);
+    });
+
+    llamaProcess.on("exit", (code: number | null) => {
+      mainWindow?.webContents.send("codenoker:llama-log", `\n--- Server exited with code ${code} ---\n`);
+      llamaProcess = null;
+    });
+
+    llamaProcess.on("error", (err: Error) => {
+      mainWindow?.webContents.send("codenoker:llama-log", `\nFailed to start llama server: ${err.message}\n`);
+    });
+  } catch (err) {
+    console.error("Llama server spawn error:", err);
+    mainWindow?.webContents.send("codenoker:llama-log", `\nSpawn error: ${err instanceof Error ? err.message : String(err)}\n`);
   }
 }
 
@@ -81,9 +156,8 @@ async function createMainWindow(): Promise<void> {
     minHeight: 840,
     backgroundColor: "#10161c",
     show: false,
-    title: "mCodex",
+    title: "CodeNoker",
     webPreferences: {
-      // preload: path.join(__dirname, "../preload.cjs"),
       preload: path.join(__dirname, "preload.js"),
       contextIsolation: true,
       nodeIntegration: false,
@@ -93,6 +167,9 @@ async function createMainWindow(): Promise<void> {
 
   mainWindow.on("closed", () => {
     mainWindow = null;
+    if (llamaProcess) {
+      llamaProcess.kill();
+    }
   });
 
   attachDiagnostics(mainWindow);
@@ -134,7 +211,7 @@ function attachDiagnostics(window: BrowserWindow): void {
       `data:text/html;charset=utf-8,${encodeURIComponent(`
         <html>
           <body style="margin:0;padding:32px;background:#10161c;color:#e9eee5;font-family:Segoe UI,sans-serif;">
-            <h1 style="margin-top:0;">mCodex failed to load</h1>
+            <h1 style="margin-top:0;">CodeNoker failed to load</h1>
             <p>The desktop shell opened, but the renderer assets did not load.</p>
             <pre style="white-space:pre-wrap;background:#151f27;padding:16px;border-radius:12px;">Code: ${code}
 Description: ${description}
@@ -244,11 +321,11 @@ function bindCoreEvents(): void {
   }
 
   core.on("snapshot", (snapshot: Snapshot) => {
-    mainWindow?.webContents.send("mcodex:snapshot", snapshot);
+    mainWindow?.webContents.send("codenoker:snapshot", snapshot);
   });
 
   core.on("event", (event: RunEvent) => {
-    mainWindow?.webContents.send("mcodex:event", event);
+    mainWindow?.webContents.send("codenoker:event", event);
   });
 }
 
@@ -257,58 +334,68 @@ function registerIpcHandlers(): void {
     return;
   }
 
-  ipcMain.handle("mcodex:getSnapshot", () => core?.getSnapshot());
-  ipcMain.handle("mcodex:createProject", (_event, input: CreateProjectInput) => core?.createProject(input));
-  ipcMain.handle("mcodex:deleteProject", (_event, projectId: string) => core?.deleteProject(projectId));
-  ipcMain.handle("mcodex:createThread", (_event, input: CreateThreadInput) => core?.createThread(input));
-  ipcMain.handle("mcodex:createRun", (_event, input: CreateRunInput) => core?.createRun(input));
-  ipcMain.handle("mcodex:cancelRun", (_event, runId: string) => core?.cancelRun(runId));
-  ipcMain.handle("mcodex:retryRun", (_event, runId: string) => core?.retryRun(runId));
-  ipcMain.handle("mcodex:saveProvider", (_event, input: SaveProviderInput) => core?.saveProvider(input));
-  ipcMain.handle("mcodex:deleteProvider", (_event, input: string) => core?.deleteProvider(input));
-  ipcMain.handle("mcodex:saveSettings", (_event, input: SaveSettingsInput) => core?.saveSettings(input));
-  ipcMain.handle("mcodex:testProvider", (_event, providerId: string) => core?.testProvider(providerId));
-  ipcMain.handle("mcodex:resolveApproval", (_event, input: ResolveApprovalInput) => core?.resolveApproval(input));
-  ipcMain.handle("mcodex:pickWorkspace", () => pickWorkspace());
-  ipcMain.handle("mcodex:openPath", async (_event, targetPath: string) => shell.openPath(targetPath));
-  ipcMain.handle("mcodex:startTerminal", (_event, input: { command: string; cwd: string; shell?: string; timeoutMs?: number }) => {
+  ipcMain.handle("codenoker:getSnapshot", () => core?.getSnapshot());
+  ipcMain.handle("codenoker:createProject", (_event, input: CreateProjectInput) => core?.createProject(input));
+  ipcMain.handle("codenoker:deleteProject", (_event, projectId: string) => core?.deleteProject(projectId));
+  ipcMain.handle("codenoker:createThread", (_event, input: CreateThreadInput) => core?.createThread(input));
+  ipcMain.handle("codenoker:createRun", (_event, input: CreateRunInput) => core?.createRun(input));
+  ipcMain.handle("codenoker:cancelRun", (_event, runId: string) => core?.cancelRun(runId));
+  ipcMain.handle("codenoker:retryRun", (_event, runId: string) => core?.retryRun(runId));
+  ipcMain.handle("codenoker:saveProvider", (_event, input: SaveProviderInput) => core?.saveProvider(input));
+  ipcMain.handle("codenoker:deleteProvider", (_event, input: string) => core?.deleteProvider(input));
+  ipcMain.handle("codenoker:saveSettings", (_event, input: SaveSettingsInput) => core?.saveSettings(input));
+  ipcMain.handle("codenoker:testProvider", (_event, providerId: string) => core?.testProvider(providerId));
+  ipcMain.handle("codenoker:resolveApproval", (_event, input: ResolveApprovalInput) => core?.resolveApproval(input));
+  ipcMain.handle("codenoker:pickWorkspace", () => pickWorkspace());
+  ipcMain.handle("codenoker:openPath", async (_event, targetPath: string) => shell.openPath(targetPath));
+
+  // Llama control handlers
+  ipcMain.handle("codenoker:restartLlama", (_event, args?: string[]) => {
+    if (args) currentLlamaArgs = args;
+    startLlamaServer(currentLlamaArgs);
+    return true;
+  });
+
+  ipcMain.handle("codenoker:getLlamaArgs", () => currentLlamaArgs);
+
+  ipcMain.handle("codenoker:startTerminal", (_event, input: { command: string; cwd: string; shell?: string; timeoutMs?: number }) => {
     if (!core) return { success: false, error: "Core not initialized" };
     const session = core.startTerminalSession(input.command, input.cwd, input.shell as "default" | "powershell" | "bash" | undefined, input.timeoutMs);
     return session;
   });
-  ipcMain.handle("mcodex:writeTerminal", (_event, sessionId: string, input: string) => {
+  ipcMain.handle("codenoker:writeTerminal", (_event, sessionId: string, input: string) => {
     if (!core) return false;
     return core.writeTerminalInput(sessionId, input);
   });
-  ipcMain.handle("mcodex:stopTerminal", (_event, sessionId: string) => {
+  ipcMain.handle("codenoker:stopTerminal", (_event, sessionId: string) => {
     if (!core) return false;
     return core.stopTerminalSession(sessionId);
   });
-  ipcMain.handle("mcodex:getTerminalOutput", (_event, sessionId: string) => {
+  ipcMain.handle("codenoker:getTerminalOutput", (_event, sessionId: string) => {
     if (!core) return null;
     return core.getTerminalOutput(sessionId);
   });
-  ipcMain.handle("mcodex:listTerminals", () => {
+  ipcMain.handle("codenoker:listTerminals", () => {
     if (!core) return [];
     return core.listTerminals();
   });
-  ipcMain.handle("mcodex:navigateBrowser", (_event, url: string) => {
+  ipcMain.handle("codenoker:navigateBrowser", (_event, url: string) => {
     if (!core) return { success: false, error: "Core not initialized" };
     return core.navigateBrowser(url);
   });
-  ipcMain.handle("mcodex:evaluateBrowser", (_event, expression: string) => {
+  ipcMain.handle("codenoker:evaluateBrowser", (_event, expression: string) => {
     if (!core) return { success: false, error: "Core not initialized" };
     return core.evaluateBrowser(expression);
   });
-  ipcMain.handle("mcodex:browserScreenshot", () => {
+  ipcMain.handle("codenoker:browserScreenshot", () => {
     if (!core) return { success: false, error: "Core not initialized" };
     return core.browserScreenshot();
   });
-  ipcMain.handle("mcodex:browserGetPage", () => {
+  ipcMain.handle("codenoker:browserGetPage", () => {
     if (!core) return null;
     return core.getBrowserPage();
   });
-  ipcMain.handle("mcodex:clearBrowser", () => {
+  ipcMain.handle("codenoker:clearBrowser", () => {
     if (!core) return;
     core.clearBrowser();
   });

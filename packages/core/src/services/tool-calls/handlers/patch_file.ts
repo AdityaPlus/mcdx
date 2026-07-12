@@ -205,7 +205,7 @@ const handler: ToolHandler = async (args, context) => {
       return { tool: "patch_file", content: [`${replacementCount} replacement(s) would be applied to ${normalizedPath}`, `---`, diffPreview].join("\n") };
     }
 
-    const tempPath = `${fullPath}.mcodex-${randomUUID()}.tmp`;
+    const tempPath = `${fullPath}.codenoker-${randomUUID()}.tmp`;
     await mkdir(path.dirname(tempPath), { recursive: true });
     await writeFile(tempPath, fileContent, "utf8");
     try {

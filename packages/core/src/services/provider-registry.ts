@@ -2,12 +2,12 @@ import { AsyncLocalStorage } from "node:async_hooks";
 import { request as httpRequest } from "node:http";
 import { request as httpsRequest } from "node:https";
 import type { IncomingHttpHeaders } from "node:http";
-import type { ProviderKind, ProviderProfile, ProviderTestResult } from "@mcodex/shared";
+import type { ProviderKind, ProviderProfile, ProviderTestResult } from "@codenoker/shared";
 
 const DEFAULT_CHAT_IDLE_TIMEOUT_MS = 60 * 60 * 1000;
 const DEFAULT_DISCOVERY_IDLE_TIMEOUT_MS = 30 * 1000;
-const CHAT_IDLE_TIMEOUT_ENV = "MCODEX_PROVIDER_CHAT_IDLE_TIMEOUT_MS";
-const DISCOVERY_IDLE_TIMEOUT_ENV = "MCODEX_PROVIDER_DISCOVERY_IDLE_TIMEOUT_MS";
+const CHAT_IDLE_TIMEOUT_ENV = "CODENOKER_PROVIDER_CHAT_IDLE_TIMEOUT_MS";
+const DISCOVERY_IDLE_TIMEOUT_ENV = "CODENOKER_PROVIDER_DISCOVERY_IDLE_TIMEOUT_MS";
 
 interface ContentPart {
   type?: string;
@@ -1415,7 +1415,8 @@ function requestProvider(
       {
         method: options.method,
         headers,
-        agent: false
+        agent: false,
+        family: 4 // Force IPv4 to avoid ECONNREFUSED/IPv6 issues on local machine
       },
       (response) => {
         let body = "";
