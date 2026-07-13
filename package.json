@@ -11,6 +11,7 @@
     "dev": "concurrently -k \"npm run dev --workspace @codenoker/ui\" \"npm run dev --workspace @codenoker/desktop\"",
     "generate:icon": "node scripts/generate-icon.mjs",
     "package:win": "npm run generate:icon && npm run build && npm run package:win --workspace @codenoker/desktop",
+    "package:store": "npm run generate:icon && npm run build && npm run package:store --workspace @codenoker/desktop",
     "start": "npm run build && npm run start --workspace @codenoker/desktop",
     "test:smoke": "npm run build && node scripts/smoke-test.mjs",
     "typecheck": "npm run build --workspace @codenoker/shared && npm run typecheck --workspace @codenoker/core && npm run typecheck --workspace @codenoker/desktop && npm run typecheck --workspace @codenoker/ui"
