@@ -41,7 +41,9 @@ const api = {
   getBrowserPage: () => ipcRenderer.invoke("codenoker:browserGetPage"),
   clearBrowser: () => ipcRenderer.invoke("codenoker:clearBrowser"),
   restartLlama: (args?: string[]) => ipcRenderer.invoke("codenoker:restartLlama", args),
+  stopLlama: () => ipcRenderer.invoke("codenoker:stopLlama"),
   getLlamaArgs: () => ipcRenderer.invoke("codenoker:getLlamaArgs") as Promise<string[]>,
+  isLlamaRunning: () => ipcRenderer.invoke("codenoker:isLlamaRunning") as Promise<boolean>,
   onSnapshot: (listener: (snapshot: Snapshot) => void) => {
     const wrapped = (_event: unknown, payload: Snapshot) => listener(payload);
     ipcRenderer.on("codenoker:snapshot", wrapped);

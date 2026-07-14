@@ -88,7 +88,7 @@ async function bootstrap(): Promise<void> {
       "--port", "8123"
     ];
 
-    startLlamaServer(currentLlamaArgs);
+    // startLlamaServer(currentLlamaArgs);
   } catch (error) {
     const message = error instanceof Error ? `${error.message}\n\n${error.stack ?? ""}` : String(error);
     console.error("Failed to bootstrap CodeNoker:", error);
@@ -356,7 +356,18 @@ function registerIpcHandlers(): void {
     return true;
   });
 
+  ipcMain.handle("codenoker:stopLlama", () => {
+    if (llamaProcess) {
+      llamaProcess.kill();
+      llamaProcess = null;
+      mainWindow?.webContents.send("codenoker:llama-log", "\n--- Server stopped by user ---\n");
+      return true;
+    }
+    return false;
+  });
+
   ipcMain.handle("codenoker:getLlamaArgs", () => currentLlamaArgs);
+  ipcMain.handle("codenoker:isLlamaRunning", () => llamaProcess !== null);
 
   ipcMain.handle("codenoker:startTerminal", (_event, input: { command: string; cwd: string; shell?: string; timeoutMs?: number }) => {
     if (!core) return { success: false, error: "Core not initialized" };

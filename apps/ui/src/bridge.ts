@@ -77,7 +77,9 @@ export interface DesktopApi {
   getBrowserPage(): Promise<{ url: string; title: string; content: string } | null>;
   clearBrowser(): Promise<void>;
   restartLlama(args?: string[]): Promise<boolean>;
+  stopLlama(): Promise<boolean>;
   getLlamaArgs(): Promise<string[]>;
+  isLlamaRunning(): Promise<boolean>;
 }
 
 
@@ -424,8 +426,14 @@ function createMockApi(): DesktopApi {
     async restartLlama() {
       return true;
     },
+    async stopLlama() {
+      return true;
+    },
     async getLlamaArgs() {
       return [];
+    },
+    async isLlamaRunning() {
+      return false;
     },
     onSnapshot(listener) {
       snapshotListeners.add(listener);
@@ -543,7 +551,13 @@ function createUnavailableApi(): DesktopApi {
     async restartLlama() {
       throw new Error("Desktop bridge unavailable.");
     },
+    async stopLlama() {
+      throw new Error("Desktop bridge unavailable.");
+    },
     async getLlamaArgs() {
+      throw new Error("Desktop bridge unavailable.");
+    },
+    async isLlamaRunning() {
       throw new Error("Desktop bridge unavailable.");
     },
     onSnapshot() {

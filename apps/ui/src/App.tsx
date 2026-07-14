@@ -127,6 +127,7 @@ export default function App() {
   const [attachments, setAttachments] = useState<Array<{ name: string; kind: string; mimeType: string; data: string; size: number }>>([]);
   const [llamaLogs, setLlamaLogs] = useState<string[]>([]);
   const [llamaArgsString, setLlamaArgsString] = useState("");
+  const [isLlamaServerActive, setIsLlamaServerActive] = useState(false);
   const deferredThreadSearch = useDeferredValue(threadSearch).trim().toLowerCase();
   const deferredArtifactSearch = useDeferredValue(artifactSearch).trim().toLowerCase();
   const containerRef = useRef<HTMLDivElement | null>(null);
@@ -134,6 +135,7 @@ export default function App() {
   const preserveScrollOffsetRef = useRef<number | null>(null);
   const previousTimelineLengthRef = useRef(0);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const llamaTerminalRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
     void desktopApi
@@ -225,10 +227,15 @@ export default function App() {
       setLlamaArgsString(args.join(" "));
     });
 
+    const statusInterval = setInterval(() => {
+      void desktopApi.isLlamaRunning().then(setIsLlamaServerActive);
+    }, 2000);
+
     return () => {
       unsubscribeSnapshot();
       unsubscribeEvent();
       unsubscribeLlama();
+      clearInterval(statusInterval);
     };
   }, []);
 
@@ -632,9 +639,20 @@ export default function App() {
 
   async function handleRestartLlama() {
     const args = llamaArgsString.split(" ").filter(s => s.trim().length > 0);
-    setLlamaLogs(prev => [...prev, "\n[UI] Restarting AI server with user arguments...\n"]);
+    setLlamaLogs(prev => [...prev, `\n[UI] ${isLlamaServerActive ? "Restarting" : "Starting"} AI server with user arguments...\n`]);
     await desktopApi.restartLlama(args);
   }
+
+  async function handleStopLlama() {
+    setLlamaLogs(prev => [...prev, "\n[UI] Stopping AI server...\n"]);
+    await desktopApi.stopLlama();
+  }
+
+  useLayoutEffect(() => {
+    if (llamaTerminalRef.current) {
+      llamaTerminalRef.current.scrollTop = llamaTerminalRef.current.scrollHeight;
+    }
+  }, [llamaLogs, activePanel]);
 
   function isImageFile(name: string): boolean {
     const ext = name.split(".").pop()?.toLowerCase() || "";
@@ -1156,6 +1174,21 @@ export default function App() {
                   ? activeWorkspacePath
                   : "Choose a workspace folder, select a model, and describe what you want to build."}
               </p>
+              {!isLlamaServerActive && (
+                <div style={{ marginTop: 24, display: "flex", flexDirection: "column", alignItems: "center", gap: 12 }}>
+                  <p style={{ fontSize: 13, color: "#8b949e", maxWidth: 400, textAlign: "center" }}>
+                    The local AI server is not running. Start it to enable autonomous building and workspace intelligence.
+                  </p>
+                  <button
+                    className="hero-project"
+                    style={{ background: "#238636", color: "#fff", borderColor: "#2ea043" }}
+                    onClick={handleRestartLlama}
+                  >
+                    <ActivityIcon />
+                    <span>Start AI Server</span>
+                  </button>
+                </div>
+              )}
             </div>
           ) : (
             <div className="conversation-stage" style={{ width: "100%" }}>
@@ -1475,15 +1508,21 @@ export default function App() {
                         onChange={(e) => setLlamaArgsString(e.target.value)}
                         placeholder="e.g. --model models/model.gguf --n-gpu-layers 99"
                       />
-                      <button onClick={handleRestartLlama}>
-                        Restart Server
+                      <button onClick={handleRestartLlama} style={{ background: isLlamaServerActive ? "" : "#238636", color: isLlamaServerActive ? "" : "#fff", borderColor: isLlamaServerActive ? "" : "#2ea043" }}>
+                        {isLlamaServerActive ? "Restart Server" : "Start Server"}
                       </button>
+                      {isLlamaServerActive && (
+                        <button onClick={handleStopLlama} style={{ background: "#da3633", color: "#fff", borderColor: "#f85149" }}>
+                          Unload Model
+                        </button>
+                      )}
                     </div>
                   </label>
                 </div>
 
                 <div
                   className="llama-terminal"
+                  ref={llamaTerminalRef}
                   style={{
                     background: "#000",
                     color: "#0f0",
