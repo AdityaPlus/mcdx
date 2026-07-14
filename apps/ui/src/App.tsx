@@ -126,7 +126,7 @@ export default function App() {
   const [isEventFeedNearBottom, setIsEventFeedNearBottom] = useState(true);
   const [attachments, setAttachments] = useState<Array<{ name: string; kind: string; mimeType: string; data: string; size: number }>>([]);
   const [llamaLogs, setLlamaLogs] = useState<string[]>([]);
-  const [llamaArgsString, setLlamaArgsString] = useState("");
+  const [llamaArgs, setLlamaArgs] = useState<string[]>([]);
   const [isLlamaServerActive, setIsLlamaServerActive] = useState(false);
   const deferredThreadSearch = useDeferredValue(threadSearch).trim().toLowerCase();
   const deferredArtifactSearch = useDeferredValue(artifactSearch).trim().toLowerCase();
@@ -223,9 +223,7 @@ export default function App() {
       setLlamaLogs((current) => [...current, log].slice(-200));
     });
 
-    void desktopApi.getLlamaArgs().then(args => {
-      setLlamaArgsString(args.join(" "));
-    });
+    void desktopApi.getLlamaArgs().then(setLlamaArgs);
 
     const statusInterval = setInterval(() => {
       void desktopApi.isLlamaRunning().then(setIsLlamaServerActive);
@@ -638,9 +636,8 @@ export default function App() {
   }
 
   async function handleRestartLlama() {
-    const args = llamaArgsString.split(" ").filter(s => s.trim().length > 0);
     setLlamaLogs(prev => [...prev, `\n[UI] ${isLlamaServerActive ? "Restarting" : "Starting"} AI server with user arguments...\n`]);
-    await desktopApi.restartLlama(args);
+    await desktopApi.restartLlama(llamaArgs);
   }
 
   async function handleStopLlama() {
@@ -1501,21 +1498,54 @@ export default function App() {
                 <div className="drawer-grid" style={{ marginBottom: "16px" }}>
                   <label className="drawer-field drawer-field-wide">
                     <span>Server Command Arguments</span>
-                    <div style={{ display: "flex", gap: "8px" }}>
-                      <input
-                        style={{ flex: 1 }}
-                        value={llamaArgsString}
-                        onChange={(e) => setLlamaArgsString(e.target.value)}
-                        placeholder="e.g. --model models/model.gguf --n-gpu-layers 99"
-                      />
-                      <button onClick={handleRestartLlama} style={{ background: isLlamaServerActive ? "" : "#238636", color: isLlamaServerActive ? "" : "#fff", borderColor: isLlamaServerActive ? "" : "#2ea043" }}>
-                        {isLlamaServerActive ? "Restart Server" : "Start Server"}
-                      </button>
-                      {isLlamaServerActive && (
-                        <button onClick={handleStopLlama} style={{ background: "#da3633", color: "#fff", borderColor: "#f85149" }}>
-                          Unload Model
+                    <div style={{ display: "flex", flexWrap: "wrap", gap: "8px", background: "#0d1117", padding: "12px", borderRadius: "8px", border: "1px solid #30363d" }}>
+                      {llamaArgs.map((arg, idx) => (
+                        <input
+                          key={idx}
+                          value={arg}
+                          onChange={(e) => {
+                            const newArgs = [...llamaArgs];
+                            newArgs[idx] = e.target.value;
+                            setLlamaArgs(newArgs);
+                          }}
+                          placeholder={idx % 2 === 0 ? "--flag" : "value"}
+                          style={{
+                            background: "#161b22",
+                            color: "#e6edf3",
+                            border: "1px solid #30363d",
+                            borderRadius: "4px",
+                            padding: "4px 8px",
+                            fontSize: "12px",
+                            width: idx % 2 === 0 ? "110px" : "200px",
+                            flexGrow: idx % 2 === 0 ? 0 : 1
+                          }}
+                        />
+                      ))}
+                      <div style={{ width: "100%", display: "flex", gap: "8px", marginTop: "8px" }}>
+                        <button
+                          className="ghost-button"
+                          onClick={() => setLlamaArgs([...llamaArgs, "", ""])}
+                          style={{ fontSize: "12px" }}
+                        >
+                          + Add Argument Pair
                         </button>
-                      )}
+                        <button
+                          className="ghost-button"
+                          onClick={() => setLlamaArgs(llamaArgs.slice(0, -1))}
+                          style={{ fontSize: "12px" }}
+                        >
+                          - Remove Last
+                        </button>
+                        <div style={{ flex: 1 }} />
+                        <button onClick={handleRestartLlama} style={{ background: isLlamaServerActive ? "" : "#238636", color: isLlamaServerActive ? "" : "#fff", borderColor: isLlamaServerActive ? "" : "#2ea043" }}>
+                          {isLlamaServerActive ? "Restart Server" : "Start Server"}
+                        </button>
+                        {isLlamaServerActive && (
+                          <button onClick={handleStopLlama} style={{ background: "#da3633", color: "#fff", borderColor: "#f85149" }}>
+                            Unload Model
+                          </button>
+                        )}
+                      </div>
                     </div>
                   </label>
                 </div>
