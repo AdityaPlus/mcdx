@@ -327,6 +327,7 @@ export interface AppSettings {
   theme?: "codex-dark" | "high-contrast";
   cachedWebAccess: "disabled" | "manual" | "enabled";
   maxRunTokenBudget?: number;
+  modelsDir?: string;
 }
 
 export interface AppState {
@@ -427,4 +428,24 @@ export interface SaveSettingsInput {
   approvalPolicy?: AppSettings["approvalPolicy"];
   cachedWebAccess?: AppSettings["cachedWebAccess"];
   theme?: AppSettings["theme"];
+  modelsDir?: string;
+}
+
+export interface ModelDownload {
+  id: string;
+  url: string;
+  fileName: string;
+  filePath: string;
+  totalBytes: number;
+  downloadedBytes: number;
+  status: "downloading" | "paused" | "completed" | "error" | "cancelled";
+  errorMessage?: string;
+  createdAt: string;
+}
+
+export interface DownloadProgress {
+  id: string;
+  downloadedBytes: number;
+  totalBytes: number;
+  speed: number;
 }

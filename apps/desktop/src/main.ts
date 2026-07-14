@@ -3,6 +3,10 @@ import type { MenuItemConstructorOptions, OpenDialogOptions } from "electron";
 import path from "node:path";
 import dns from "node:dns";
 import { fileURLToPath } from "node:url";
+import fs from "node:fs";
+import http from "node:http";
+import https from "node:https";
+import crypto from "node:crypto";
 
 dns.setDefaultResultOrder("ipv4first");
 import { spawn } from "node:child_process";
@@ -27,6 +31,43 @@ let core: CodexCore | null = null;
 let handlersRegistered = false;
 let llamaProcess: any = null;
 let currentLlamaArgs: string[] = [];
+
+function getModelsDir(): string {
+  const settings = core?.getSnapshot()?.settings;
+  const modelsDir = settings?.modelsDir;
+
+  if (modelsDir && fs.existsSync(modelsDir)) {
+    return modelsDir;
+  }
+
+  if (modelsDir) {
+    console.warn(`Models directory in settings does not exist: ${modelsDir}. Falling back to default.`);
+  }
+
+  const defaultDir = path.join(app.getPath("userData"), "models");
+  if (!fs.existsSync(defaultDir)) {
+    fs.mkdirSync(defaultDir, { recursive: true });
+  }
+  return defaultDir;
+}
+
+interface ModelDownload {
+  id: string;
+  url: string;
+  fileName: string;
+  filePath: string;
+  totalBytes: number;
+  downloadedBytes: number;
+  status: "downloading" | "paused" | "completed" | "error" | "cancelled";
+  errorMessage?: string;
+  createdAt: string;
+}
+
+const downloads = new Map<string, {
+  info: ModelDownload;
+  request?: http.ClientRequest;
+  writeStream?: fs.WriteStream;
+}>();
 
 app.setName("CodeNoker");
 
@@ -65,16 +106,15 @@ async function bootstrap(): Promise<void> {
     await createMainWindow();
 
     // Default initial args
-    const modelPath = app.isPackaged
-      ? path.join(process.resourcesPath, "models", "local-model.gguf")
-      : path.join(__dirname, "../../../models/local-model.gguf");
+    const modelsDir = getModelsDir();
+    const modelPath = path.join(modelsDir, "local-model.gguf");
 
     const mModelPath = app.isPackaged
       ? path.join(process.resourcesPath, "models", "mproj-local-model.gguf")
       : path.join(__dirname, "../../../models/mproj-local-model.gguf");
 
     currentLlamaArgs = [
-      "--model", modelPath,
+      "--model", fs.existsSync(modelPath) ? modelPath : "models/local-model.gguf",
       "--mmproj", mModelPath,
       "--n-gpu-layers", "99",
       "--n-cpu-moe", "40",
@@ -347,6 +387,7 @@ function registerIpcHandlers(): void {
   ipcMain.handle("codenoker:testProvider", (_event, providerId: string) => core?.testProvider(providerId));
   ipcMain.handle("codenoker:resolveApproval", (_event, input: ResolveApprovalInput) => core?.resolveApproval(input));
   ipcMain.handle("codenoker:pickWorkspace", () => pickWorkspace());
+  ipcMain.handle("codenoker:pickModelsDir", () => pickModelsDir());
   ipcMain.handle("codenoker:openPath", async (_event, targetPath: string) => shell.openPath(targetPath));
 
   // Llama control handlers
@@ -368,6 +409,75 @@ function registerIpcHandlers(): void {
 
   ipcMain.handle("codenoker:getLlamaArgs", () => currentLlamaArgs);
   ipcMain.handle("codenoker:isLlamaRunning", () => llamaProcess !== null);
+
+  ipcMain.handle("codenoker:downloadModel", async (_event, url: string) => {
+    const id = crypto.randomUUID();
+    const fileName = path.basename(new URL(url).pathname) || "model.gguf";
+    const filePath = path.join(getModelsDir(), fileName);
+
+    const info: ModelDownload = {
+      id,
+      url,
+      fileName,
+      filePath,
+      totalBytes: 0,
+      downloadedBytes: 0,
+      status: "downloading",
+      createdAt: new Date().toISOString()
+    };
+
+    const downloadState = { info };
+    downloads.set(id, downloadState);
+    startDownloadTask(id);
+    return info;
+  });
+
+  ipcMain.handle("codenoker:pauseDownload", (_event, id: string) => {
+    const state = downloads.get(id);
+    if (state && state.info.status === "downloading") {
+      state.request?.destroy();
+      state.writeStream?.end();
+      state.info.status = "paused";
+      return true;
+    }
+    return false;
+  });
+
+  ipcMain.handle("codenoker:resumeDownload", (_event, id: string) => {
+    const state = downloads.get(id);
+    if (state && state.info.status === "paused") {
+      state.info.status = "downloading";
+      startDownloadTask(id);
+      return true;
+    }
+    return false;
+  });
+
+  ipcMain.handle("codenoker:cancelDownload", (_event, id: string) => {
+    const state = downloads.get(id);
+    if (state) {
+      state.request?.destroy();
+      state.writeStream?.end();
+      if (fs.existsSync(state.info.filePath)) {
+        fs.unlinkSync(state.info.filePath);
+      }
+      downloads.delete(id);
+      return true;
+    }
+    return false;
+  });
+
+  ipcMain.handle("codenoker:getDownloads", () => Array.from(downloads.values()).map(s => s.info));
+
+  ipcMain.handle("codenoker:listLocalModels", async () => {
+    const modelsDir = getModelsDir();
+    if (!fs.existsSync(modelsDir)) return [];
+    const files = fs.readdirSync(modelsDir);
+    return files.filter(f => f.endsWith(".gguf")).map(f => ({
+      name: f,
+      path: path.join(modelsDir, f)
+    }));
+  });
 
   ipcMain.handle("codenoker:startTerminal", (_event, input: { command: string; cwd: string; shell?: string; timeoutMs?: number }) => {
     if (!core) return { success: false, error: "Core not initialized" };
@@ -431,7 +541,118 @@ async function pickWorkspace(): Promise<string | null> {
   return result.filePaths[0];
 }
 
+async function pickModelsDir(): Promise<string | null> {
+  console.log("Opening models directory picker...");
+  const dialogOptions: OpenDialogOptions = {
+    title: "Choose models download folder",
+    properties: ["openDirectory", "createDirectory"]
+  };
+
+  try {
+    const result = await dialog.showOpenDialog(mainWindow!, dialogOptions);
+
+    if (result.canceled || result.filePaths.length === 0) {
+      console.log("Models directory picker cancelled.");
+      return null;
+    }
+
+    console.log("Selected models directory:", result.filePaths[0]);
+    return result.filePaths[0];
+  } catch (err) {
+    console.error("Error showing models directory picker:", err);
+    throw err;
+  }
+}
+
 app.whenReady().then(bootstrap);
+
+function startDownloadTask(id: string) {
+  const state = downloads.get(id);
+  if (!state) return;
+
+  const { info } = state;
+  const options: any = {
+    headers: {}
+  };
+
+  if (info.downloadedBytes > 0) {
+    options.headers["Range"] = `bytes=${info.downloadedBytes}-`;
+  }
+
+  const performRequest = (requestUrl: string) => {
+    const req = https.get(requestUrl, options, (res) => {
+      if (res.statusCode === 301 || res.statusCode === 302) {
+        performRequest(res.headers.location!);
+        return;
+      }
+
+      if (res.statusCode === 200 || res.statusCode === 206) {
+        if (res.statusCode === 200) {
+          info.totalBytes = parseInt(res.headers["content-length"] || "0", 10);
+          info.downloadedBytes = 0;
+        }
+
+        const writeStream = fs.createWriteStream(info.filePath, { flags: info.downloadedBytes > 0 ? "a" : "w" });
+        state.writeStream = writeStream;
+
+        let lastUpdate = Date.now();
+        let lastDownloaded = info.downloadedBytes;
+
+        res.on("data", (chunk) => {
+          info.downloadedBytes += chunk.length;
+          writeStream.write(chunk);
+
+          const now = Date.now();
+          if (now - lastUpdate > 500) {
+            const speed = (info.downloadedBytes - lastDownloaded) / ((now - lastUpdate) / 1000);
+            mainWindow?.webContents.send("codenoker:download-progress", {
+              id,
+              downloadedBytes: info.downloadedBytes,
+              totalBytes: info.totalBytes,
+              speed
+            });
+            lastUpdate = now;
+            lastDownloaded = info.downloadedBytes;
+          }
+        });
+
+        res.on("end", () => {
+          writeStream.end();
+          if (info.downloadedBytes >= info.totalBytes) {
+            info.status = "completed";
+            mainWindow?.webContents.send("codenoker:download-progress", {
+              id,
+              downloadedBytes: info.downloadedBytes,
+              totalBytes: info.totalBytes,
+              speed: 0,
+              status: "completed"
+            });
+          }
+        });
+
+        res.on("error", (err) => {
+          info.status = "error";
+          info.errorMessage = err.message;
+          mainWindow?.webContents.send("codenoker:download-progress", { id, status: "error", errorMessage: err.message });
+        });
+      } else {
+        info.status = "error";
+        info.errorMessage = `Server responded with ${res.statusCode}`;
+        mainWindow?.webContents.send("codenoker:download-progress", { id, status: "error", errorMessage: info.errorMessage });
+      }
+    });
+
+    req.on("error", (err) => {
+      info.status = "error";
+      info.errorMessage = err.message;
+      mainWindow?.webContents.send("codenoker:download-progress", { id, status: "error", errorMessage: err.message });
+    });
+
+    state.request = req;
+  };
+
+  performRequest(info.url);
+}
 
 app.on("window-all-closed", () => {
   if (process.platform !== "darwin") {

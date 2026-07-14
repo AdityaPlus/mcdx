@@ -547,6 +547,10 @@ export class CodexCore extends EventEmitter {
       this.state.settings.theme = input.theme;
     }
 
+    if (input.modelsDir !== undefined) {
+      this.state.settings.modelsDir = input.modelsDir;
+    }
+
     await this.persist();
     return { ...this.state.settings };
   }

@@ -27,6 +27,7 @@ const api = {
     ipcRenderer.invoke("codenoker:testProvider", providerId) as Promise<ProviderTestResult>,
   resolveApproval: (input: ResolveApprovalInput) => ipcRenderer.invoke("codenoker:resolveApproval", input),
   pickWorkspace: () => ipcRenderer.invoke("codenoker:pickWorkspace") as Promise<string | null>,
+  pickModelsDir: () => ipcRenderer.invoke("codenoker:pickModelsDir") as Promise<string | null>,
   openPath: (targetPath: string) => ipcRenderer.invoke("codenoker:openPath", targetPath) as Promise<string>,
   startTerminal: (input: { command: string; cwd: string; shell?: string; timeoutMs?: number }) =>
     ipcRenderer.invoke("codenoker:startTerminal", input),
@@ -44,6 +45,12 @@ const api = {
   stopLlama: () => ipcRenderer.invoke("codenoker:stopLlama"),
   getLlamaArgs: () => ipcRenderer.invoke("codenoker:getLlamaArgs") as Promise<string[]>,
   isLlamaRunning: () => ipcRenderer.invoke("codenoker:isLlamaRunning") as Promise<boolean>,
+  downloadModel: (url: string) => ipcRenderer.invoke("codenoker:downloadModel", url),
+  pauseDownload: (id: string) => ipcRenderer.invoke("codenoker:pauseDownload", id),
+  resumeDownload: (id: string) => ipcRenderer.invoke("codenoker:resumeDownload", id),
+  cancelDownload: (id: string) => ipcRenderer.invoke("codenoker:cancelDownload", id),
+  getDownloads: () => ipcRenderer.invoke("codenoker:getDownloads"),
+  listLocalModels: () => ipcRenderer.invoke("codenoker:listLocalModels") as Promise<string[]>,
   onSnapshot: (listener: (snapshot: Snapshot) => void) => {
     const wrapped = (_event: unknown, payload: Snapshot) => listener(payload);
     ipcRenderer.on("codenoker:snapshot", wrapped);
@@ -58,6 +65,11 @@ const api = {
     const wrapped = (_event: unknown, payload: string) => listener(payload);
     ipcRenderer.on("codenoker:llama-log", wrapped);
     return () => ipcRenderer.removeListener("codenoker:llama-log", wrapped);
+  },
+  onDownloadProgress: (listener: (progress: any) => void) => {
+    const wrapped = (_event: unknown, payload: any) => listener(payload);
+    ipcRenderer.on("codenoker:download-progress", wrapped);
+    return () => ipcRenderer.removeListener("codenoker:download-progress", wrapped);
   }
 };
 

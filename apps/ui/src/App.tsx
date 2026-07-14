@@ -113,7 +113,8 @@ export default function App() {
     pythonPath: "",
     preferredEditor: "vscode" as Project["preferredEditor"],
     approvalPolicy: "trusted-workspace" as NonNullable<Snapshot["settings"]["approvalPolicy"]>,
-    cachedWebAccess: "manual" as Snapshot["settings"]["cachedWebAccess"]
+    cachedWebAccess: "manual" as Snapshot["settings"]["cachedWebAccess"],
+    modelsDir: ""
   });
   const [providerTestMessage, setProviderTestMessage] = useState("");
   const [providerModels, setProviderModels] = useState<Record<string, string[]>>({});
@@ -128,6 +129,10 @@ export default function App() {
   const [llamaLogs, setLlamaLogs] = useState<string[]>([]);
   const [llamaArgs, setLlamaArgs] = useState<string[]>([]);
   const [isLlamaServerActive, setIsLlamaServerActive] = useState(false);
+  const [localModels, setLocalModels] = useState<Array<{ name: string; path: string }>>([]);
+  const [modelUrl, setModelUrl] = useState("");
+  const [activeDownloads, setActiveDownloads] = useState<Record<string, ModelDownload>>({});
+  const [downloadProgress, setDownloadProgress] = useState<Record<string, DownloadProgress>>({});
   const deferredThreadSearch = useDeferredValue(threadSearch).trim().toLowerCase();
   const deferredArtifactSearch = useDeferredValue(artifactSearch).trim().toLowerCase();
   const containerRef = useRef<HTMLDivElement | null>(null);
@@ -165,7 +170,8 @@ export default function App() {
             pythonPath: nextSnapshot.settings.pythonPath || "",
             preferredEditor: nextSnapshot.settings.preferredEditor || "vscode",
             approvalPolicy: nextSnapshot.settings.approvalPolicy || "manual",
-            cachedWebAccess: nextSnapshot.settings.cachedWebAccess
+            cachedWebAccess: nextSnapshot.settings.cachedWebAccess,
+            modelsDir: nextSnapshot.settings.modelsDir || ""
           });
         });
       })
@@ -198,7 +204,8 @@ export default function App() {
           pythonPath: nextSnapshot.settings.pythonPath || "",
           preferredEditor: nextSnapshot.settings.preferredEditor || "vscode",
           approvalPolicy: nextSnapshot.settings.approvalPolicy || "manual",
-          cachedWebAccess: nextSnapshot.settings.cachedWebAccess
+          cachedWebAccess: nextSnapshot.settings.cachedWebAccess,
+          modelsDir: nextSnapshot.settings.modelsDir || ""
         });
       });
     });
@@ -224,6 +231,24 @@ export default function App() {
     });
 
     void desktopApi.getLlamaArgs().then(setLlamaArgs);
+    void desktopApi.listLocalModels().then(setLocalModels);
+    void desktopApi.getDownloads().then(dls => {
+      const map: Record<string, ModelDownload> = {};
+      dls.forEach(d => map[d.id] = d);
+      setActiveDownloads(map);
+    });
+
+    const unsubscribeDownload = desktopApi.onDownloadProgress((prog: any) => {
+      setDownloadProgress(prev => ({ ...prev, [prog.id]: prog }));
+      if (prog.status === "completed" || prog.status === "error") {
+        void desktopApi.getDownloads().then(dls => {
+          const map: Record<string, ModelDownload> = {};
+          dls.forEach(d => map[d.id] = d);
+          setActiveDownloads(map);
+        });
+        void desktopApi.listLocalModels().then(setLocalModels);
+      }
+    });
 
     const statusInterval = setInterval(() => {
       void desktopApi.isLlamaRunning().then(setIsLlamaServerActive);
@@ -233,6 +258,7 @@ export default function App() {
       unsubscribeSnapshot();
       unsubscribeEvent();
       unsubscribeLlama();
+      unsubscribeDownload();
       clearInterval(statusInterval);
     };
   }, []);
@@ -645,6 +671,76 @@ export default function App() {
     await desktopApi.stopLlama();
   }
 
+  async function handlePickModelsDir() {
+    try {
+      const selected = await desktopApi.pickModelsDir();
+      if (selected) {
+        // Save only the modelsDir to avoid overwriting with stale settingsForm values
+        await desktopApi.saveSettings({ modelsDir: selected });
+
+        // Fetch fresh snapshot to ensure state is synchronized
+        const nextSnapshot = await desktopApi.getSnapshot();
+        setSnapshot(nextSnapshot);
+        setSettingsForm(prev => ({
+          ...prev,
+          modelsDir: nextSnapshot.settings.modelsDir || selected
+        }));
+
+        setStatusMessage("Models folder updated.");
+
+        // Refresh models list from the new folder
+        const models = await desktopApi.listLocalModels();
+        setLocalModels(models);
+      }
+    } catch (err) {
+      console.error("Failed to pick models folder:", err);
+      setStatusMessage(err instanceof Error ? err.message : "Failed to pick models folder");
+    }
+  }
+
+  async function handleDownloadModel() {
+    if (!modelUrl.trim()) return;
+    try {
+      const dl = await desktopApi.downloadModel(modelUrl);
+      setActiveDownloads(prev => ({ ...prev, [dl.id]: dl }));
+      setModelUrl("");
+    } catch (err) {
+      setStatusMessage(err instanceof Error ? err.message : "Download failed");
+    }
+  }
+
+  async function handleSelectLocalModel(fullPath: string) {
+    if (!fullPath) return;
+    const newArgs = [...llamaArgs];
+    const modelIdx = newArgs.indexOf("--model");
+    if (modelIdx !== -1 && modelIdx + 1 < newArgs.length) {
+      newArgs[modelIdx + 1] = fullPath;
+      setLlamaArgs(newArgs);
+    } else {
+      // If --model doesn't exist, add it
+      setLlamaArgs([...newArgs, "--model", fullPath]);
+    }
+  }
+
+  async function handleSelectMmprojModel(fullPath: string) {
+    if (!fullPath) return;
+    const newArgs = [...llamaArgs];
+    const mmprojIdx = newArgs.indexOf("--mmproj");
+    if (mmprojIdx !== -1 && mmprojIdx + 1 < newArgs.length) {
+      newArgs[mmprojIdx + 1] = fullPath;
+      setLlamaArgs(newArgs);
+    } else {
+      // If --mmproj doesn't exist, add it
+      setLlamaArgs([...newArgs, "--mmproj", fullPath]);
+    }
+  }
+
+  useEffect(() => {
+    if (activePanel === "llama") {
+      void desktopApi.listLocalModels().then(setLocalModels);
+    }
+  }, [activePanel]);
+
   useLayoutEffect(() => {
     if (llamaTerminalRef.current) {
       llamaTerminalRef.current.scrollTop = llamaTerminalRef.current.scrollHeight;
@@ -795,7 +891,8 @@ export default function App() {
         preferredEditor: settingsForm.preferredEditor,
         approvalPolicy: settingsForm.approvalPolicy,
         cachedWebAccess: settingsForm.cachedWebAccess,
-        theme: snapshot.settings.theme || "codex-dark"
+        theme: snapshot.settings.theme || "codex-dark",
+        modelsDir: settingsForm.modelsDir
       });
       setStatusMessage("Settings saved.");
     } catch (error) {
@@ -1494,6 +1591,108 @@ export default function App() {
                     <CloseIcon />
                   </button>
                 </header>
+
+                <div className="drawer-section-head">
+                  <span>Model Management</span>
+                </div>
+
+                <div className="drawer-grid" style={{ marginBottom: "16px" }}>
+                   <div className="drawer-field drawer-field-wide">
+                    <span>Models Folder</span>
+                    <div style={{ display: "flex", gap: "8px" }}>
+                      <input
+                        style={{ flex: 1 }}
+                        value={settingsForm.modelsDir}
+                        readOnly
+                        placeholder="Default app-data/models"
+                      />
+                      <button className="ghost-button" onClick={handlePickModelsDir}>Change Folder</button>
+                    </div>
+                  </div>
+                </div>
+
+                <div className="drawer-grid" style={{ marginBottom: "16px" }}>
+                   <div className="drawer-field drawer-field-wide">
+                    <span>Download Model from URL</span>
+                    <div style={{ display: "flex", gap: "8px" }}>
+                      <input
+                        style={{ flex: 1 }}
+                        value={modelUrl}
+                        onChange={(e) => setModelUrl(e.target.value)}
+                        placeholder="https://huggingface.co/.../model.gguf"
+                      />
+                      <button onClick={handleDownloadModel}>Download</button>
+                    </div>
+                  </div>
+                </div>
+
+                {Object.values(activeDownloads).length > 0 && (
+                  <div className="drawer-list" style={{ marginBottom: "16px" }}>
+                    {Object.values(activeDownloads).map(dl => {
+                      const prog = downloadProgress[dl.id] || { downloadedBytes: dl.downloadedBytes, totalBytes: dl.totalBytes, speed: 0 };
+                      const percent = prog.totalBytes > 0 ? (prog.downloadedBytes / prog.totalBytes) * 100 : 0;
+                      return (
+                        <div key={dl.id} className="artifact-card" style={{ padding: "12px" }}>
+                          <div style={{ display: "flex", justifyContent: "space-between", marginBottom: "8px" }}>
+                            <strong>{dl.fileName}</strong>
+                            <span>{prog.status || dl.status}</span>
+                          </div>
+                          <div style={{ height: "4px", background: "#30363d", borderRadius: "2px", overflow: "hidden", marginBottom: "8px" }}>
+                            <div style={{ height: "100%", background: "#238636", width: `${percent}%`, transition: "width 0.3s" }} />
+                          </div>
+                          <div style={{ display: "flex", justifyContent: "space-between", fontSize: "11px", color: "#8b949e" }}>
+                            <span>{(prog.downloadedBytes / 1024 / 1024).toFixed(1)} MB / {(prog.totalBytes / 1024 / 1024).toFixed(1)} MB</span>
+                            <span>{(prog.speed / 1024 / 1024).toFixed(2)} MB/s</span>
+                          </div>
+                          <div className="drawer-actions" style={{ marginTop: "8px" }}>
+                            {dl.status === "downloading" ? (
+                              <button className="ghost-button" onClick={() => desktopApi.pauseDownload(dl.id)}>Pause</button>
+                            ) : dl.status === "paused" ? (
+                              <button className="ghost-button" onClick={() => desktopApi.resumeDownload(dl.id)}>Resume</button>
+                            ) : null}
+                            <button className="ghost-button" onClick={() => desktopApi.cancelDownload(dl.id)}>Cancel</button>
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+
+                <div className="drawer-grid" style={{ marginBottom: "16px" }}>
+                  <label className="drawer-field drawer-field-wide">
+                    <span>Main Model (--model)</span>
+                    <select
+                      onChange={(e) => handleSelectLocalModel(e.target.value)}
+                      value={llamaArgs[llamaArgs.indexOf("--model") + 1] || ""}
+                      style={{ width: "100%", background: "#161b22", color: "#e6edf3", border: "1px solid #30363d", borderRadius: "6px", padding: "8px" }}
+                    >
+                      <option value="">Select a model...</option>
+                      {localModels.map(m => (
+                        <option key={m.path} value={m.path}>{m.name}</option>
+                      ))}
+                    </select>
+                  </label>
+                </div>
+
+                <div className="drawer-grid" style={{ marginBottom: "16px" }}>
+                  <label className="drawer-field drawer-field-wide">
+                    <span>Multimodal Projector (--mmproj)</span>
+                    <select
+                      onChange={(e) => handleSelectMmprojModel(e.target.value)}
+                      value={llamaArgs[llamaArgs.indexOf("--mmproj") + 1] || ""}
+                      style={{ width: "100%", background: "#161b22", color: "#e6edf3", border: "1px solid #30363d", borderRadius: "6px", padding: "8px" }}
+                    >
+                      <option value="">Select mmproj...</option>
+                      {localModels.map(m => (
+                        <option key={m.path} value={m.path}>{m.name}</option>
+                      ))}
+                    </select>
+                  </label>
+                </div>
+
+                <div className="drawer-section-head">
+                  <span>Server Configuration</span>
+                </div>
 
                 <div className="drawer-grid" style={{ marginBottom: "16px" }}>
                   <label className="drawer-field drawer-field-wide">

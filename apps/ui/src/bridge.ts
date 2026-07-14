@@ -62,6 +62,7 @@ export interface DesktopApi {
   testProvider(providerId: string): Promise<ProviderTestResult>;
   resolveApproval(input: ResolveApprovalInput): Promise<void>;
   pickWorkspace(): Promise<string | null>;
+  pickModelsDir(): Promise<string | null>;
   openPath(targetPath: string): Promise<string>;
   onSnapshot(listener: (snapshot: Snapshot) => void): () => void;
   onEvent(listener: (event: RunEvent) => void): () => void;
@@ -80,6 +81,13 @@ export interface DesktopApi {
   stopLlama(): Promise<boolean>;
   getLlamaArgs(): Promise<string[]>;
   isLlamaRunning(): Promise<boolean>;
+  downloadModel(url: string): Promise<import("@codenoker/shared").ModelDownload>;
+  pauseDownload(id: string): Promise<boolean>;
+  resumeDownload(id: string): Promise<boolean>;
+  cancelDownload(id: string): Promise<boolean>;
+  getDownloads(): Promise<import("@codenoker/shared").ModelDownload[]>;
+  listLocalModels(): Promise<Array<{ name: string; path: string }>>;
+  onDownloadProgress(listener: (progress: import("@codenoker/shared").DownloadProgress) => void): () => void;
 }
 
 
@@ -390,6 +398,9 @@ function createMockApi(): DesktopApi {
     async pickWorkspace() {
       return null;
     },
+    async pickModelsDir() {
+      return null;
+    },
     async openPath() {
       return "";
     },
@@ -435,6 +446,36 @@ function createMockApi(): DesktopApi {
     async isLlamaRunning() {
       return false;
     },
+    async downloadModel(url) {
+      return {
+        id: "dl_1",
+        url,
+        fileName: "model.gguf",
+        filePath: "/mock/model.gguf",
+        totalBytes: 1000000,
+        downloadedBytes: 0,
+        status: "downloading",
+        createdAt: now()
+      };
+    },
+    async pauseDownload() {
+      return true;
+    },
+    async resumeDownload() {
+      return true;
+    },
+    async cancelDownload() {
+      return true;
+    },
+    async getDownloads() {
+      return [];
+    },
+    async listLocalModels() {
+      return [
+        { name: "mock-model-1.gguf", path: "/mock/mock-model-1.gguf" },
+        { name: "mock-model-2.gguf", path: "/mock/mock-model-2.gguf" }
+      ];
+    },
     onSnapshot(listener) {
       snapshotListeners.add(listener);
       return () => snapshotListeners.delete(listener);
@@ -446,6 +487,9 @@ function createMockApi(): DesktopApi {
     onLlamaLog(listener) {
       llamaLogListeners.add(listener);
       return () => llamaLogListeners.delete(listener);
+    },
+    onDownloadProgress() {
+      return () => undefined;
     }
   };
 }
@@ -515,6 +559,9 @@ function createUnavailableApi(): DesktopApi {
     async pickWorkspace() {
       throw new Error("Desktop bridge unavailable.");
     },
+    async pickModelsDir() {
+      throw new Error("Desktop bridge unavailable.");
+    },
     async openPath() {
       throw new Error("Desktop bridge unavailable.");
     },
@@ -558,6 +605,24 @@ function createUnavailableApi(): DesktopApi {
       throw new Error("Desktop bridge unavailable.");
     },
     async isLlamaRunning() {
+      throw new Error("Desktop bridge unavailable.");
+    },
+    async downloadModel() {
+      throw new Error("Desktop bridge unavailable.");
+    },
+    async pauseDownload() {
+      throw new Error("Desktop bridge unavailable.");
+    },
+    async resumeDownload() {
+      throw new Error("Desktop bridge unavailable.");
+    },
+    async cancelDownload() {
+      throw new Error("Desktop bridge unavailable.");
+    },
+    async getDownloads() {
+      throw new Error("Desktop bridge unavailable.");
+    },
+    async listLocalModels() {
       throw new Error("Desktop bridge unavailable.");
     },
     onSnapshot() {
