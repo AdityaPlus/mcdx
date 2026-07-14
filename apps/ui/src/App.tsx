@@ -723,9 +723,17 @@ export default function App() {
   }
 
   async function handleSelectMmprojModel(fullPath: string) {
-    if (!fullPath) return;
     const newArgs = [...llamaArgs];
     const mmprojIdx = newArgs.indexOf("--mmproj");
+
+    if (!fullPath) {
+      if (mmprojIdx !== -1) {
+        newArgs.splice(mmprojIdx, 2);
+        setLlamaArgs(newArgs);
+      }
+      return;
+    }
+
     if (mmprojIdx !== -1 && mmprojIdx + 1 < newArgs.length) {
       newArgs[mmprojIdx + 1] = fullPath;
       setLlamaArgs(newArgs);
@@ -734,6 +742,24 @@ export default function App() {
       setLlamaArgs([...newArgs, "--mmproj", fullPath]);
     }
   }
+
+  function handleRemoveArgPair(index: number) {
+    const newArgs = [...llamaArgs];
+    newArgs.splice(index, 2);
+    setLlamaArgs(newArgs);
+  }
+
+  const llamaArgPairs = useMemo(() => {
+    const pairs: Array<{ flag: string; value: string; index: number }> = [];
+    for (let i = 0; i < llamaArgs.length; i += 2) {
+      pairs.push({
+        flag: llamaArgs[i] || "",
+        value: llamaArgs[i + 1] || "",
+        index: i
+      });
+    }
+    return pairs;
+  }, [llamaArgs]);
 
   useEffect(() => {
     if (activePanel === "llama") {
@@ -1697,43 +1723,63 @@ export default function App() {
                 <div className="drawer-grid" style={{ marginBottom: "16px" }}>
                   <label className="drawer-field drawer-field-wide">
                     <span>Server Command Arguments</span>
-                    <div style={{ display: "flex", flexWrap: "wrap", gap: "8px", background: "#0d1117", padding: "12px", borderRadius: "8px", border: "1px solid #30363d" }}>
-                      {llamaArgs.map((arg, idx) => (
-                        <input
-                          key={idx}
-                          value={arg}
-                          onChange={(e) => {
-                            const newArgs = [...llamaArgs];
-                            newArgs[idx] = e.target.value;
-                            setLlamaArgs(newArgs);
-                          }}
-                          placeholder={idx % 2 === 0 ? "--flag" : "value"}
-                          style={{
-                            background: "#161b22",
-                            color: "#e6edf3",
-                            border: "1px solid #30363d",
-                            borderRadius: "4px",
-                            padding: "4px 8px",
-                            fontSize: "12px",
-                            width: idx % 2 === 0 ? "110px" : "200px",
-                            flexGrow: idx % 2 === 0 ? 0 : 1
-                          }}
-                        />
-                      ))}
-                      <div style={{ width: "100%", display: "flex", gap: "8px", marginTop: "8px" }}>
+                    <div style={{ background: "#0d1117", padding: "12px", borderRadius: "8px", border: "1px solid #30363d" }}>
+                      <table style={{ width: "100%", borderCollapse: "collapse", fontSize: "12px" }}>
+                        <thead>
+                          <tr style={{ textAlign: "left", color: "#8b949e", borderBottom: "1px solid #30363d" }}>
+                            <th style={{ padding: "8px", fontWeight: 500 }}>Option</th>
+                            <th style={{ padding: "8px", fontWeight: 500 }}>Value</th>
+                            <th style={{ padding: "8px", width: "40px" }}></th>
+                          </tr>
+                        </thead>
+                        <tbody>
+                          {llamaArgPairs.map((pair) => (
+                            <tr key={pair.index} style={{ borderBottom: "1px solid #21262d" }}>
+                              <td style={{ padding: "4px" }}>
+                                <input
+                                  value={pair.flag}
+                                  onChange={(e) => {
+                                    const newArgs = [...llamaArgs];
+                                    newArgs[pair.index] = e.target.value;
+                                    setLlamaArgs(newArgs);
+                                  }}
+                                  placeholder="--flag"
+                                  style={{ background: "#161b22", color: "#e6edf3", border: "1px solid #30363d", borderRadius: "4px", padding: "4px 8px", width: "100%" }}
+                                />
+                              </td>
+                              <td style={{ padding: "4px" }}>
+                                <input
+                                  value={pair.value}
+                                  onChange={(e) => {
+                                    const newArgs = [...llamaArgs];
+                                    newArgs[pair.index + 1] = e.target.value;
+                                    setLlamaArgs(newArgs);
+                                  }}
+                                  placeholder="value"
+                                  style={{ background: "#161b22", color: "#e6edf3", border: "1px solid #30363d", borderRadius: "4px", padding: "4px 8px", width: "100%" }}
+                                />
+                              </td>
+                              <td style={{ padding: "4px", textAlign: "center" }}>
+                                <button
+                                  className="mini-icon-button"
+                                  onClick={() => handleRemoveArgPair(pair.index)}
+                                  title="Remove argument"
+                                  style={{ color: "#f85149" }}
+                                >
+                                  <TrashIcon />
+                                </button>
+                              </td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                      <div style={{ width: "100%", display: "flex", gap: "8px", marginTop: "12px", alignItems: "center" }}>
                         <button
                           className="ghost-button"
                           onClick={() => setLlamaArgs([...llamaArgs, "", ""])}
                           style={{ fontSize: "12px" }}
                         >
                           + Add Argument Pair
-                        </button>
-                        <button
-                          className="ghost-button"
-                          onClick={() => setLlamaArgs(llamaArgs.slice(0, -1))}
-                          style={{ fontSize: "12px" }}
-                        >
-                          - Remove Last
                         </button>
                         <div style={{ flex: 1 }} />
                         <button onClick={handleRestartLlama} style={{ background: isLlamaServerActive ? "" : "#238636", color: isLlamaServerActive ? "" : "#fff", borderColor: isLlamaServerActive ? "" : "#2ea043" }}>
