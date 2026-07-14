@@ -115,12 +115,12 @@ async function bootstrap(): Promise<void> {
 
     currentLlamaArgs = [
       "--model", fs.existsSync(modelPath) ? modelPath : "models/local-model.gguf",
-      "--mmproj", mModelPath,
-      "--n-gpu-layers", "99",
-      "--n-cpu-moe", "40",
+//       "--mmproj", mModelPath,
+      "--n-gpu-layers", "auto",
+//       "--n-cpu-moe", "40",
       "--no-mmap",
       "--mlock",
-      "--ctx-size", "250000",
+      "--ctx-size", "4096",
       "-np", "1",
       "--host", "127.0.0.1",
       "--cache-type-k", "q8_0",

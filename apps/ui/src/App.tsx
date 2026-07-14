@@ -1782,10 +1782,11 @@ export default function App() {
                           + Add Argument Pair
                         </button>
                         <div style={{ flex: 1 }} />
-                        <button onClick={handleRestartLlama} style={{ background: isLlamaServerActive ? "" : "#238636", color: isLlamaServerActive ? "" : "#fff", borderColor: isLlamaServerActive ? "" : "#2ea043" }}>
-                          {isLlamaServerActive ? "Restart Server" : "Start Server"}
-                        </button>
-                        {isLlamaServerActive && (
+                        {!isLlamaServerActive ? (
+                          <button onClick={handleRestartLlama} style={{ background: "#238636", color: "#fff", borderColor: "#2ea043" }}>
+                            Start Server
+                          </button>
+                        ) : (
                           <button onClick={handleStopLlama} style={{ background: "#da3633", color: "#fff", borderColor: "#f85149" }}>
                             Unload Model
                           </button>
