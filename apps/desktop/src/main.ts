@@ -122,7 +122,7 @@ async function bootstrap(): Promise<void> {
       "--mlock",
       "--ctx-size", "4096",
       "-np", "1",
-      "--host", "127.0.0.1",
+//       "--host", "127.0.0.1",
       "--cache-type-k", "q8_0",
       "--cache-type-v", "q8_0",
       "--port", "8123"
@@ -393,6 +393,8 @@ function registerIpcHandlers(): void {
   // Llama control handlers
   ipcMain.handle("codenoker:restartLlama", (_event, args?: string[]) => {
     if (args) currentLlamaArgs = args;
+    currentLlamaArgs.push("--host");
+    currentLlamaArgs.push("127.0.0.1");
     startLlamaServer(currentLlamaArgs);
     return true;
   });
