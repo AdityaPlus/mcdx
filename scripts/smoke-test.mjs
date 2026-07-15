@@ -2,7 +2,7 @@ import { createServer } from "node:http";
 import { mkdtemp, rm, readFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { CodexCore } from "@mcodex/core";
+import { CodexCore } from "@codenoker/core";
 
 const server = createServer(async (request, response) => {
   if (request.method === "GET" && request.url === "/v1/models") {
@@ -25,8 +25,8 @@ const server = createServer(async (request, response) => {
 });
 
 const port = await listen(server);
-const dataDir = await mkdtemp(path.join(tmpdir(), "mcodex-smoke-data-"));
-const workspacePath = await mkdtemp(path.join(tmpdir(), "mcodex-smoke-workspace-"));
+const dataDir = await mkdtemp(path.join(tmpdir(), "codenoker-smoke-data-"));
+const workspacePath = await mkdtemp(path.join(tmpdir(), "codenoker-smoke-workspace-"));
 
 try {
   const core = await CodexCore.create(dataDir);

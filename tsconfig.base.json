@@ -7,10 +7,10 @@
     ],
     "baseUrl": ".",
     "paths": {
-      "@mcodex/shared": [
+      "@codenoker/shared": [
         "packages/shared/src/types.ts"
       ],
-      "@mcodex/core": [
+      "@codenoker/core": [
         "packages/core/src/services/codex-core.ts"
       ]
     },

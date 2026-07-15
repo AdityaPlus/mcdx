@@ -1,7 +1,7 @@
 import { mkdir, readFile, writeFile, rename, access, constants, copyFile, readdir, unlink } from "node:fs/promises";
 import path from "node:path";
 import { randomUUID } from "node:crypto";
-import type { AppState } from "@mcodex/shared";
+import type { AppState } from "@codenoker/shared";
 import { createDefaultState } from "./default-state.js";
 
 const STATE_VERSION = 1;
@@ -109,7 +109,7 @@ export class FileStateStore {
 
     const json = JSON.stringify(state, null, 2);
 
-    const tempPath = `${this.filePath}.mcodex-${randomUUID()}.tmp`;
+    const tempPath = `${this.filePath}.codenoker-${randomUUID()}.tmp`;
     await writeFile(tempPath, json, "utf8");
 
     try {

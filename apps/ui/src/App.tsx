@@ -14,7 +14,7 @@ import type {
   RunSummaryRecord,
   Snapshot,
   Thread
-} from "@mcodex/shared";
+} from "@codenoker/shared";
 import { bridgeMode, desktopApi } from "./bridge";
 import { DiffRenderer } from "./components/DiffRenderer";
 import "./styles.css";
@@ -29,7 +29,7 @@ function getDiffCacheKey(runId: string, reason: string): DiffCacheKey {
   return `${runId}:${reason.slice(0, 40)}`;
 }
 
-type PanelKey = "workspace" | "providers" | "approvals" | "artifacts" | "filetree" | null;
+type PanelKey = "workspace" | "providers" | "approvals" | "artifacts" | "filetree" | "llama" | null;
 
 const emptySnapshot: Snapshot = {
   projects: [],
@@ -113,7 +113,8 @@ export default function App() {
     pythonPath: "",
     preferredEditor: "vscode" as Project["preferredEditor"],
     approvalPolicy: "trusted-workspace" as NonNullable<Snapshot["settings"]["approvalPolicy"]>,
-    cachedWebAccess: "manual" as Snapshot["settings"]["cachedWebAccess"]
+    cachedWebAccess: "manual" as Snapshot["settings"]["cachedWebAccess"],
+    modelsDir: ""
   });
   const [providerTestMessage, setProviderTestMessage] = useState("");
   const [providerModels, setProviderModels] = useState<Record<string, string[]>>({});
@@ -125,6 +126,13 @@ export default function App() {
   const [hasUnreadEvents, setHasUnreadEvents] = useState(false);
   const [isEventFeedNearBottom, setIsEventFeedNearBottom] = useState(true);
   const [attachments, setAttachments] = useState<Array<{ name: string; kind: string; mimeType: string; data: string; size: number }>>([]);
+  const [llamaLogs, setLlamaLogs] = useState<string[]>([]);
+  const [llamaArgs, setLlamaArgs] = useState<string[]>([]);
+  const [isLlamaServerActive, setIsLlamaServerActive] = useState(false);
+  const [localModels, setLocalModels] = useState<Array<{ name: string; path: string }>>([]);
+  const [modelUrl, setModelUrl] = useState("");
+  const [activeDownloads, setActiveDownloads] = useState<Record<string, ModelDownload>>({});
+  const [downloadProgress, setDownloadProgress] = useState<Record<string, DownloadProgress>>({});
   const deferredThreadSearch = useDeferredValue(threadSearch).trim().toLowerCase();
   const deferredArtifactSearch = useDeferredValue(artifactSearch).trim().toLowerCase();
   const containerRef = useRef<HTMLDivElement | null>(null);
@@ -132,6 +140,7 @@ export default function App() {
   const preserveScrollOffsetRef = useRef<number | null>(null);
   const previousTimelineLengthRef = useRef(0);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const llamaTerminalRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
     void desktopApi
@@ -161,7 +170,8 @@ export default function App() {
             pythonPath: nextSnapshot.settings.pythonPath || "",
             preferredEditor: nextSnapshot.settings.preferredEditor || "vscode",
             approvalPolicy: nextSnapshot.settings.approvalPolicy || "manual",
-            cachedWebAccess: nextSnapshot.settings.cachedWebAccess
+            cachedWebAccess: nextSnapshot.settings.cachedWebAccess,
+            modelsDir: nextSnapshot.settings.modelsDir || ""
           });
         });
       })
@@ -194,7 +204,8 @@ export default function App() {
           pythonPath: nextSnapshot.settings.pythonPath || "",
           preferredEditor: nextSnapshot.settings.preferredEditor || "vscode",
           approvalPolicy: nextSnapshot.settings.approvalPolicy || "manual",
-          cachedWebAccess: nextSnapshot.settings.cachedWebAccess
+          cachedWebAccess: nextSnapshot.settings.cachedWebAccess,
+          modelsDir: nextSnapshot.settings.modelsDir || ""
         });
       });
     });
@@ -215,9 +226,40 @@ export default function App() {
       });
     });
 
+    const unsubscribeLlama = desktopApi.onLlamaLog((log) => {
+      setLlamaLogs((current) => [...current, log].slice(-200));
+    });
+
+    void desktopApi.getLlamaArgs().then(setLlamaArgs);
+    void desktopApi.listLocalModels().then(setLocalModels);
+    void desktopApi.getDownloads().then(dls => {
+      const map: Record<string, ModelDownload> = {};
+      dls.forEach(d => map[d.id] = d);
+      setActiveDownloads(map);
+    });
+
+    const unsubscribeDownload = desktopApi.onDownloadProgress((prog: any) => {
+      setDownloadProgress(prev => ({ ...prev, [prog.id]: prog }));
+      if (prog.status === "completed" || prog.status === "error") {
+        void desktopApi.getDownloads().then(dls => {
+          const map: Record<string, ModelDownload> = {};
+          dls.forEach(d => map[d.id] = d);
+          setActiveDownloads(map);
+        });
+        void desktopApi.listLocalModels().then(setLocalModels);
+      }
+    });
+
+    const statusInterval = setInterval(() => {
+      void desktopApi.isLlamaRunning().then(setIsLlamaServerActive);
+    }, 2000);
+
     return () => {
       unsubscribeSnapshot();
       unsubscribeEvent();
+      unsubscribeLlama();
+      unsubscribeDownload();
+      clearInterval(statusInterval);
     };
   }, []);
 
@@ -619,6 +661,118 @@ export default function App() {
     setAttachments(prev => prev.filter((_, i) => i !== index));
   }
 
+  async function handleRestartLlama() {
+    setLlamaLogs(prev => [...prev, `\n[UI] ${isLlamaServerActive ? "Restarting" : "Starting"} AI server with user arguments...\n`]);
+    await desktopApi.restartLlama(llamaArgs);
+  }
+
+  async function handleStopLlama() {
+    setLlamaLogs(prev => [...prev, "\n[UI] Stopping AI server...\n"]);
+    await desktopApi.stopLlama();
+  }
+
+  async function handlePickModelsDir() {
+    try {
+      const selected = await desktopApi.pickModelsDir();
+      if (selected) {
+        // Save only the modelsDir to avoid overwriting with stale settingsForm values
+        await desktopApi.saveSettings({ modelsDir: selected });
+
+        // Fetch fresh snapshot to ensure state is synchronized
+        const nextSnapshot = await desktopApi.getSnapshot();
+        setSnapshot(nextSnapshot);
+        setSettingsForm(prev => ({
+          ...prev,
+          modelsDir: nextSnapshot.settings.modelsDir || selected
+        }));
+
+        setStatusMessage("Models folder updated.");
+
+        // Refresh models list from the new folder
+        const models = await desktopApi.listLocalModels();
+        setLocalModels(models);
+      }
+    } catch (err) {
+      console.error("Failed to pick models folder:", err);
+      setStatusMessage(err instanceof Error ? err.message : "Failed to pick models folder");
+    }
+  }
+
+  async function handleDownloadModel() {
+    if (!modelUrl.trim()) return;
+    try {
+      const dl = await desktopApi.downloadModel(modelUrl);
+      setActiveDownloads(prev => ({ ...prev, [dl.id]: dl }));
+      setModelUrl("");
+    } catch (err) {
+      setStatusMessage(err instanceof Error ? err.message : "Download failed");
+    }
+  }
+
+  async function handleSelectLocalModel(fullPath: string) {
+    if (!fullPath) return;
+    const newArgs = [...llamaArgs];
+    const modelIdx = newArgs.indexOf("--model");
+    if (modelIdx !== -1 && modelIdx + 1 < newArgs.length) {
+      newArgs[modelIdx + 1] = fullPath;
+      setLlamaArgs(newArgs);
+    } else {
+      // If --model doesn't exist, add it
+      setLlamaArgs([...newArgs, "--model", fullPath]);
+    }
+  }
+
+  async function handleSelectMmprojModel(fullPath: string) {
+    const newArgs = [...llamaArgs];
+    const mmprojIdx = newArgs.indexOf("--mmproj");
+
+    if (!fullPath) {
+      if (mmprojIdx !== -1) {
+        newArgs.splice(mmprojIdx, 2);
+        setLlamaArgs(newArgs);
+      }
+      return;
+    }
+
+    if (mmprojIdx !== -1 && mmprojIdx + 1 < newArgs.length) {
+      newArgs[mmprojIdx + 1] = fullPath;
+      setLlamaArgs(newArgs);
+    } else {
+      // If --mmproj doesn't exist, add it
+      setLlamaArgs([...newArgs, "--mmproj", fullPath]);
+    }
+  }
+
+  function handleRemoveArgPair(index: number) {
+    const newArgs = [...llamaArgs];
+    newArgs.splice(index, 2);
+    setLlamaArgs(newArgs);
+  }
+
+  const llamaArgPairs = useMemo(() => {
+    const pairs: Array<{ flag: string; value: string; index: number }> = [];
+    for (let i = 0; i < llamaArgs.length; i += 2) {
+      pairs.push({
+        flag: llamaArgs[i] || "",
+        value: llamaArgs[i + 1] || "",
+        index: i
+      });
+    }
+    return pairs;
+  }, [llamaArgs]);
+
+  useEffect(() => {
+    if (activePanel === "llama") {
+      void desktopApi.listLocalModels().then(setLocalModels);
+    }
+  }, [activePanel]);
+
+  useLayoutEffect(() => {
+    if (llamaTerminalRef.current) {
+      llamaTerminalRef.current.scrollTop = llamaTerminalRef.current.scrollHeight;
+    }
+  }, [llamaLogs, activePanel]);
+
   function isImageFile(name: string): boolean {
     const ext = name.split(".").pop()?.toLowerCase() || "";
     return ["png", "jpg", "jpeg", "gif", "svg", "ico", "webp", "bmp", "heic", "tiff"].includes(ext);
@@ -763,7 +917,8 @@ export default function App() {
         preferredEditor: settingsForm.preferredEditor,
         approvalPolicy: settingsForm.approvalPolicy,
         cachedWebAccess: settingsForm.cachedWebAccess,
-        theme: snapshot.settings.theme || "codex-dark"
+        theme: snapshot.settings.theme || "codex-dark",
+        modelsDir: settingsForm.modelsDir
       });
       setStatusMessage("Settings saved.");
     } catch (error) {
@@ -835,7 +990,7 @@ export default function App() {
 
   async function handleDeleteProject(project: Project) {
     const confirmed = window.confirm(
-      `Delete project "${project.name}" from mCodex? This removes its thread, runs, events, approvals, and artifacts from app state, but does not delete files in the workspace folder.`
+      `Delete project "${project.name}" from CodeNoker? This removes its thread, runs, events, approvals, and artifacts from app state, but does not delete files in the workspace folder.`
     );
 
     if (!confirmed) {
@@ -936,8 +1091,8 @@ export default function App() {
             <CodexMarkIcon />
           </button>
           <div className="brand-copy">
-            <strong>mCodex</strong>
-            <span>{selectedProvider?.label || "Choose provider"}</span>
+            <strong>CodeNoker</strong>
+            <span>{selectedProvider?.label || "Local AI"}</span>
           </div>
         </div>
 
@@ -1012,9 +1167,9 @@ export default function App() {
         </section>
 
         <div className="sidebar-footer">
-          <button className="footer-link" onClick={() => setActivePanel("providers")}>
-            <SettingsIcon />
-            <span>Settings</span>
+          <button className="footer-link" onClick={() => setActivePanel("llama")}>
+            <ActivityIcon />
+            <span>AI Server</span>
           </button>
           <div className="footer-status">
             <span>{formatBridgeLabel(bridgeMode)}</span>
@@ -1051,20 +1206,20 @@ export default function App() {
               <FolderIcon />
             </ToolbarButton>
             <ToolbarButton
+              label="AI Server"
+              active={activePanel === "llama"}
+              badge={undefined}
+              onClick={() => setActivePanel("llama")}
+            >
+              <ActivityIcon />
+            </ToolbarButton>
+            <ToolbarButton
               label="Approvals"
               active={activePanel === "approvals"}
               badge={approvals.length || undefined}
               onClick={() => setActivePanel("approvals")}
             >
               <ShieldIcon />
-            </ToolbarButton>
-            <ToolbarButton
-              label="Providers"
-              active={activePanel === "providers"}
-              badge={undefined}
-              onClick={() => setActivePanel("providers")}
-            >
-              <SparklesIcon />
             </ToolbarButton>
             <ToolbarButton
               label="Workspace intelligence"
@@ -1139,6 +1294,21 @@ export default function App() {
                   ? activeWorkspacePath
                   : "Choose a workspace folder, select a model, and describe what you want to build."}
               </p>
+              {!isLlamaServerActive && (
+                <div style={{ marginTop: 24, display: "flex", flexDirection: "column", alignItems: "center", gap: 12 }}>
+                  <p style={{ fontSize: 13, color: "#8b949e", maxWidth: 400, textAlign: "center" }}>
+                    The local AI server is not running. Start it to enable autonomous building and workspace intelligence.
+                  </p>
+                  <button
+                    className="hero-project"
+                    style={{ background: "#238636", color: "#fff", borderColor: "#2ea043" }}
+                    onClick={handleRestartLlama}
+                  >
+                    <ActivityIcon />
+                    <span>Start AI Server</span>
+                  </button>
+                </div>
+              )}
             </div>
           ) : (
             <div className="conversation-stage" style={{ width: "100%" }}>
@@ -1263,14 +1433,14 @@ export default function App() {
               }}
               placeholder={
                 selectedProject
-                  ? "Ask mCodex anything, describe a feature, or request a review..."
+                  ? "Ask CodeNoker anything, describe a feature, or request a review..."
                   : "Choose a workspace and describe what you want to build..."
               }
               style={{ resize: "none" }}
             />
 
             <div className="composer-toolbar">
-              <div className="composer-controls">
+              <div className="composer-controls" style={{ display: "none" }}>
 
                 <label className="composer-select">
                   <SparklesIcon />
@@ -1383,7 +1553,7 @@ export default function App() {
         >
           <header className="drawer-header">
             <div>
-              <p className="drawer-kicker">mCodex</p>
+              <p className="drawer-kicker">CodeNoker</p>
               <h2>{getDrawerTitle(activePanel)}</h2>
             </div>
             <button className="mini-icon-button" onClick={() => setActivePanel(null)} aria-label="Close panel">
@@ -1433,6 +1603,220 @@ export default function App() {
                   <button onClick={handleCreateProject}>Add project</button>
                 </div>
 
+              </section>
+            ) : null}
+
+            {activePanel === "llama" ? (
+              <section className="drawer-section">
+                <header className="drawer-header">
+                  <div className="drawer-header-title">
+                    <ActivityIcon />
+                    <h3>Local AI Server Progress</h3>
+                  </div>
+                  <button className="mini-icon-button" onClick={() => setActivePanel(null)}>
+                    <CloseIcon />
+                  </button>
+                </header>
+
+                <div className="drawer-section-head">
+                  <span>Model Management</span>
+                </div>
+
+                <div className="drawer-grid" style={{ marginBottom: "16px" }}>
+                   <div className="drawer-field drawer-field-wide">
+                    <span>Models Folder</span>
+                    <div style={{ display: "flex", gap: "8px" }}>
+                      <input
+                        style={{ flex: 1 }}
+                        value={settingsForm.modelsDir}
+                        readOnly
+                        placeholder="Default app-data/models"
+                      />
+                      <button className="ghost-button" onClick={handlePickModelsDir}>Change Folder</button>
+                    </div>
+                  </div>
+                </div>
+
+                <div className="drawer-grid" style={{ marginBottom: "16px" }}>
+                   <div className="drawer-field drawer-field-wide">
+                    <span>Download Model from URL</span>
+                    <div style={{ display: "flex", gap: "8px" }}>
+                      <input
+                        style={{ flex: 1 }}
+                        value={modelUrl}
+                        onChange={(e) => setModelUrl(e.target.value)}
+                        placeholder="https://huggingface.co/.../model.gguf"
+                      />
+                      <button onClick={handleDownloadModel}>Download</button>
+                    </div>
+                  </div>
+                </div>
+
+                {Object.values(activeDownloads).length > 0 && (
+                  <div className="drawer-list" style={{ marginBottom: "16px" }}>
+                    {Object.values(activeDownloads).map(dl => {
+                      const prog = downloadProgress[dl.id] || { downloadedBytes: dl.downloadedBytes, totalBytes: dl.totalBytes, speed: 0 };
+                      const percent = prog.totalBytes > 0 ? (prog.downloadedBytes / prog.totalBytes) * 100 : 0;
+                      return (
+                        <div key={dl.id} className="artifact-card" style={{ padding: "12px" }}>
+                          <div style={{ display: "flex", justifyContent: "space-between", marginBottom: "8px" }}>
+                            <strong>{dl.fileName}</strong>
+                            <span>{prog.status || dl.status}</span>
+                          </div>
+                          <div style={{ height: "4px", background: "#30363d", borderRadius: "2px", overflow: "hidden", marginBottom: "8px" }}>
+                            <div style={{ height: "100%", background: "#238636", width: `${percent}%`, transition: "width 0.3s" }} />
+                          </div>
+                          <div style={{ display: "flex", justifyContent: "space-between", fontSize: "11px", color: "#8b949e" }}>
+                            <span>{(prog.downloadedBytes / 1024 / 1024).toFixed(1)} MB / {(prog.totalBytes / 1024 / 1024).toFixed(1)} MB</span>
+                            <span>{(prog.speed / 1024 / 1024).toFixed(2)} MB/s</span>
+                          </div>
+                          <div className="drawer-actions" style={{ marginTop: "8px" }}>
+                            {dl.status === "downloading" ? (
+                              <button className="ghost-button" onClick={() => desktopApi.pauseDownload(dl.id)}>Pause</button>
+                            ) : dl.status === "paused" ? (
+                              <button className="ghost-button" onClick={() => desktopApi.resumeDownload(dl.id)}>Resume</button>
+                            ) : null}
+                            <button className="ghost-button" onClick={() => desktopApi.cancelDownload(dl.id)}>Cancel</button>
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+
+                <div className="drawer-grid" style={{ marginBottom: "16px" }}>
+                  <label className="drawer-field drawer-field-wide">
+                    <span>Main Model (--model)</span>
+                    <select
+                      onChange={(e) => handleSelectLocalModel(e.target.value)}
+                      value={llamaArgs[llamaArgs.indexOf("--model") + 1] || ""}
+                      style={{ width: "100%", background: "#161b22", color: "#e6edf3", border: "1px solid #30363d", borderRadius: "6px", padding: "8px" }}
+                    >
+                      <option value="">Select a model...</option>
+                      {localModels.map(m => (
+                        <option key={m.path} value={m.path}>{m.name}</option>
+                      ))}
+                    </select>
+                  </label>
+                </div>
+
+                <div className="drawer-grid" style={{ marginBottom: "16px" }}>
+                  <label className="drawer-field drawer-field-wide">
+                    <span>Multimodal Projector (--mmproj)</span>
+                    <select
+                      onChange={(e) => handleSelectMmprojModel(e.target.value)}
+                      value={llamaArgs[llamaArgs.indexOf("--mmproj") + 1] || ""}
+                      style={{ width: "100%", background: "#161b22", color: "#e6edf3", border: "1px solid #30363d", borderRadius: "6px", padding: "8px" }}
+                    >
+                      <option value="">Select mmproj...</option>
+                      {localModels.map(m => (
+                        <option key={m.path} value={m.path}>{m.name}</option>
+                      ))}
+                    </select>
+                  </label>
+                </div>
+
+                <div className="drawer-section-head">
+                  <span>Server Configuration</span>
+                </div>
+
+                <div className="drawer-grid" style={{ marginBottom: "16px" }}>
+                  <label className="drawer-field drawer-field-wide">
+                    <span>Server Command Arguments</span>
+                    <div style={{ background: "#0d1117", padding: "12px", borderRadius: "8px", border: "1px solid #30363d" }}>
+                      <table style={{ width: "100%", borderCollapse: "collapse", fontSize: "12px" }}>
+                        <thead>
+                          <tr style={{ textAlign: "left", color: "#8b949e", borderBottom: "1px solid #30363d" }}>
+                            <th style={{ padding: "8px", fontWeight: 500 }}>Option</th>
+                            <th style={{ padding: "8px", fontWeight: 500 }}>Value</th>
+                            <th style={{ padding: "8px", width: "40px" }}></th>
+                          </tr>
+                        </thead>
+                        <tbody>
+                          {llamaArgPairs.map((pair) => (
+                            <tr key={pair.index} style={{ borderBottom: "1px solid #21262d" }}>
+                              <td style={{ padding: "4px" }}>
+                                <input
+                                  value={pair.flag}
+                                  onChange={(e) => {
+                                    const newArgs = [...llamaArgs];
+                                    newArgs[pair.index] = e.target.value;
+                                    setLlamaArgs(newArgs);
+                                  }}
+                                  placeholder="--flag"
+                                  style={{ background: "#161b22", color: "#e6edf3", border: "1px solid #30363d", borderRadius: "4px", padding: "4px 8px", width: "100%" }}
+                                />
+                              </td>
+                              <td style={{ padding: "4px" }}>
+                                <input
+                                  value={pair.value}
+                                  onChange={(e) => {
+                                    const newArgs = [...llamaArgs];
+                                    newArgs[pair.index + 1] = e.target.value;
+                                    setLlamaArgs(newArgs);
+                                  }}
+                                  placeholder="value"
+                                  style={{ background: "#161b22", color: "#e6edf3", border: "1px solid #30363d", borderRadius: "4px", padding: "4px 8px", width: "100%" }}
+                                />
+                              </td>
+                              <td style={{ padding: "4px", textAlign: "center" }}>
+                                <button
+                                  className="mini-icon-button"
+                                  onClick={() => handleRemoveArgPair(pair.index)}
+                                  title="Remove argument"
+                                  style={{ color: "#f85149" }}
+                                >
+                                  <TrashIcon />
+                                </button>
+                              </td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                      <div style={{ width: "100%", display: "flex", gap: "8px", marginTop: "12px", alignItems: "center" }}>
+                        <button
+                          className="ghost-button"
+                          onClick={() => setLlamaArgs([...llamaArgs, "", ""])}
+                          style={{ fontSize: "12px" }}
+                        >
+                          + Add Argument Pair
+                        </button>
+                        <div style={{ flex: 1 }} />
+                        {!isLlamaServerActive ? (
+                          <button onClick={handleRestartLlama} style={{ background: "#238636", color: "#fff", borderColor: "#2ea043" }}>
+                            Start Server
+                          </button>
+                        ) : (
+                          <button onClick={handleStopLlama} style={{ background: "#da3633", color: "#fff", borderColor: "#f85149" }}>
+                            Unload Model
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  </label>
+                </div>
+
+                <div
+                  className="llama-terminal"
+                  ref={llamaTerminalRef}
+                  style={{
+                    background: "#000",
+                    color: "#0f0",
+                    padding: "16px",
+                    fontFamily: "monospace",
+                    fontSize: "12px",
+                    height: "400px",
+                    overflowY: "auto",
+                    whiteSpace: "pre-wrap",
+                    borderRadius: "8px",
+                    border: "1px solid #333"
+                  }}
+                >
+                  {llamaLogs.map((log, i) => (
+                    <div key={i}>{log}</div>
+                  ))}
+                  {llamaLogs.length === 0 && <div style={{ color: "#666" }}>Waiting for llama server logs...</div>}
+                </div>
               </section>
             ) : null}
 

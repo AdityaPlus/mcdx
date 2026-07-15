@@ -175,7 +175,7 @@ export class WorkspaceService {
   async writeWorkspaceFile(workspacePath: string, relativePath: string, content: string): Promise<string> {
     const filePath = this.resolveWorkspacePath(workspacePath, relativePath);
     await mkdir(path.dirname(filePath), { recursive: true });
-    const tempPath = `${filePath}.mcodex-${Date.now()}.tmp`;
+    const tempPath = `${filePath}.codenoker-${Date.now()}.tmp`;
     await writeFile(tempPath, content, "utf8");
     await rename(tempPath, filePath);
     return filePath;

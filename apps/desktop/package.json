@@ -1,5 +1,5 @@
 {
-  "name": "@mcodex/desktop",
+  "name": "@codenoker/desktop",
   "version": "0.1.0",
   "private": true,
   "type": "module",
@@ -11,12 +11,13 @@
     "build": "tsc -p tsconfig.json",
     "dev": "concurrently -k \"tsc -p tsconfig.json --watch --preserveWatchOutput\" \"wait-on tcp:5173 dist/main.js && cross-env VITE_DEV_SERVER_URL=http://localhost:5173 electron .\"",
     "package:win": "electron-builder --win nsis",
+    "package:store": "electron-builder --win appx",
     "start": "electron .",
     "typecheck": "tsc -p tsconfig.json"
   },
   "dependencies": {
-    "@mcodex/core": "0.1.0",
-    "@mcodex/shared": "0.1.0"
+    "@codenoker/core": "0.1.0",
+    "@codenoker/shared": "0.1.0"
   },
   "devDependencies": {
     "cross-env": "^10.0.0",
@@ -25,8 +26,8 @@
     "wait-on": "^8.0.3"
   },
   "build": {
-    "appId": "com.mcodex.desktop",
-    "productName": "mCodex",
+    "appId": "com.codenoker.desktop",
+    "productName": "CodeNoker",
     "electronVersion": "41.1.1",
     "directories": {
       "output": "release"
@@ -40,19 +41,33 @@
       {
         "from": "../ui/dist",
         "to": "ui/dist"
+      },
+      {
+        "from": "../../bin",
+        "to": "bin"
+      },
+      {
+        "from": "../../models",
+        "to": "models"
       }
     ],
     "win": {
       "icon": "build/icon.ico",
-      "artifactName": "mCodex-${version}-Setup.${ext}",
-      "target": [
-        "nsis"
-      ],
+      "artifactName": "CodeNoker-${version}-Setup.${ext}",
+      "target": [ "nsis", "appx" ],
       "signAndEditExecutable": false
     },
     "nsis": {
       "oneClick": false,
       "allowToChangeInstallationDirectory": true
+    },
+    "appx": {
+      "publisher": "CN=1307DD94-E1CA-46FF-940A-E2642C258DA2",
+      "applicationId": "CodeNoker",
+      "identityName": "CodeNoker",
+      "publisherDisplayName": "NGXApp",
+      "displayName": "CodeNoker",
+      "languages": ["en-US"]
     }
   }
 }

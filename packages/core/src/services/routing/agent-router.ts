@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import type { ProviderProfile } from "@mcodex/shared";
+import type { ProviderProfile } from "@codenoker/shared";
 import type { ChatMessage, ProviderRegistry, ToolCallRequest, ToolCallResult } from "../provider-registry.js";
 import type { ToolRegistry } from "../tool-calls/registry.js";
 import type { ContextWindowManager } from "../context/manager.js";

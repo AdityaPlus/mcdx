@@ -1,29 +1,34 @@
 const { contextBridge, ipcRenderer } = require("electron");
 
 const api = {
-  getSnapshot: () => ipcRenderer.invoke("mcodex:getSnapshot"),
-  createProject: (input) => ipcRenderer.invoke("mcodex:createProject", input),
-  deleteProject: (projectId) => ipcRenderer.invoke("mcodex:deleteProject", projectId),
-  createThread: (input) => ipcRenderer.invoke("mcodex:createThread", input),
-  createRun: (input) => ipcRenderer.invoke("mcodex:createRun", input),
-  cancelRun: (runId) => ipcRenderer.invoke("mcodex:cancelRun", runId),
-  retryRun: (runId) => ipcRenderer.invoke("mcodex:retryRun", runId),
-  saveProvider: (input) => ipcRenderer.invoke("mcodex:saveProvider", input),
-  saveSettings: (input) => ipcRenderer.invoke("mcodex:saveSettings", input),
-  testProvider: (providerId) => ipcRenderer.invoke("mcodex:testProvider", providerId),
-  resolveApproval: (input) => ipcRenderer.invoke("mcodex:resolveApproval", input),
-  pickWorkspace: () => ipcRenderer.invoke("mcodex:pickWorkspace"),
-  openPath: (targetPath) => ipcRenderer.invoke("mcodex:openPath", targetPath),
+  getSnapshot: () => ipcRenderer.invoke("codenoker:getSnapshot"),
+  createProject: (input) => ipcRenderer.invoke("codenoker:createProject", input),
+  deleteProject: (projectId) => ipcRenderer.invoke("codenoker:deleteProject", projectId),
+  createThread: (input) => ipcRenderer.invoke("codenoker:createThread", input),
+  createRun: (input) => ipcRenderer.invoke("codenoker:createRun", input),
+  cancelRun: (runId) => ipcRenderer.invoke("codenoker:cancelRun", runId),
+  retryRun: (runId) => ipcRenderer.invoke("codenoker:retryRun", runId),
+  saveProvider: (input) => ipcRenderer.invoke("codenoker:saveProvider", input),
+  saveSettings: (input) => ipcRenderer.invoke("codenoker:saveSettings", input),
+  testProvider: (providerId) => ipcRenderer.invoke("codenoker:testProvider", providerId),
+  resolveApproval: (input) => ipcRenderer.invoke("codenoker:resolveApproval", input),
+  pickWorkspace: () => ipcRenderer.invoke("codenoker:pickWorkspace"),
+  openPath: (targetPath) => ipcRenderer.invoke("codenoker:openPath", targetPath),
   onSnapshot: (listener) => {
     const wrapped = (_event, payload) => listener(payload);
-    ipcRenderer.on("mcodex:snapshot", wrapped);
-    return () => ipcRenderer.removeListener("mcodex:snapshot", wrapped);
+    ipcRenderer.on("codenoker:snapshot", wrapped);
+    return () => ipcRenderer.removeListener("codenoker:snapshot", wrapped);
   },
   onEvent: (listener) => {
     const wrapped = (_event, payload) => listener(payload);
-    ipcRenderer.on("mcodex:event", wrapped);
-    return () => ipcRenderer.removeListener("mcodex:event", wrapped);
+    ipcRenderer.on("codenoker:event", wrapped);
+    return () => ipcRenderer.removeListener("codenoker:event", wrapped);
+  },
+  onLlamaLog: (listener) => {
+    const wrapped = (_event, payload) => listener(payload);
+    ipcRenderer.on("codenoker:llama-log", wrapped);
+    return () => ipcRenderer.removeListener("codenoker:llama-log", wrapped);
   }
 };
 
-contextBridge.exposeInMainWorld("mcodex", api);
+contextBridge.exposeInMainWorld("codenoker", api);

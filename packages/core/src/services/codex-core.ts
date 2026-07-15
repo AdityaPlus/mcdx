@@ -28,7 +28,7 @@ import type {
   Snapshot,
   Thread,
   ThreadMemory
-} from "@mcodex/shared";
+} from "@codenoker/shared";
 import {
   ACTION_PLAN_PROMPT,
   ARCHITECT_PROMPT,
@@ -547,6 +547,10 @@ export class CodexCore extends EventEmitter {
       this.state.settings.theme = input.theme;
     }
 
+    if (input.modelsDir !== undefined) {
+      this.state.settings.modelsDir = input.modelsDir;
+    }
+
     await this.persist();
     return { ...this.state.settings };
   }
@@ -946,6 +950,18 @@ export class CodexCore extends EventEmitter {
       dirty = true;
     }
 
+    // Force all agents to use the local llama provider
+    const localProviderId = "provider_local_llama";
+    if (this.state.providers.some(p => p.id === localProviderId)) {
+      for (const profile of this.state.agentProfiles) {
+        if (profile.providerId !== localProviderId) {
+          profile.providerId = localProviderId;
+          profile.model = "local-model";
+          dirty = true;
+        }
+      }
+    }
+
     if (this.state.settings.dataDir !== this._dataDir) {
       this.state.settings.dataDir = this._dataDir;
       dirty = true;
@@ -1013,6 +1029,27 @@ export class CodexCore extends EventEmitter {
           "Run Interrupted",
           "The app restarted while this run was active. Use Retry to start a fresh run from the same prompt."
         );
+        dirty = true;
+      }
+    }
+
+    // Fix localhost and port issues in provider endpoints
+    for (const provider of this.state.providers) {
+      const original = provider.endpoint;
+
+      // Convert localhost to 127.0.0.1
+      if (provider.endpoint.includes("localhost")) {
+        provider.endpoint = provider.endpoint.replace("localhost", "127.0.0.1");
+      }
+
+      // Force local llama provider to 8123 if it's pointing to 8080 or 1234 (common defaults)
+      if (provider.id === "provider_local_llama" || provider.label.toLowerCase().includes("local") || provider.endpoint.includes("127.0.0.1")) {
+        if (provider.endpoint.includes(":8080") || provider.endpoint.includes(":1234") || provider.endpoint.includes(":11434")) {
+          provider.endpoint = provider.endpoint.replace(/:[0-9]+/, ":8123");
+        }
+      }
+
+      if (provider.endpoint !== original) {
         dirty = true;
       }
     }
@@ -3076,7 +3113,7 @@ export class CodexCore extends EventEmitter {
         )
       );
     }
-    this.pushEvent(run.id, "system", "log", message);
+    this.pushEvent(run.id, "system", "log", `Run failed\n${message}`);
     await this.persist();
   }
 
@@ -4233,6 +4270,27 @@ export class CodexCore extends EventEmitter {
         }
 
         this.state.threads = this.state.threads.filter((thread) => !duplicateIds.includes(thread.id));
+        dirty = true;
+      }
+    }
+
+    // Fix localhost and port issues in provider endpoints
+    for (const provider of this.state.providers) {
+      const original = provider.endpoint;
+
+      // Convert localhost to 127.0.0.1
+      if (provider.endpoint.includes("localhost")) {
+        provider.endpoint = provider.endpoint.replace("localhost", "127.0.0.1");
+      }
+
+      // Force local llama provider to 8123 if it's pointing to 8080 or 1234 (common defaults)
+      if (provider.id === "provider_local_llama" || provider.label.toLowerCase().includes("local") || provider.endpoint.includes("127.0.0.1")) {
+        if (provider.endpoint.includes(":8080") || provider.endpoint.includes(":1234") || provider.endpoint.includes(":11434")) {
+          provider.endpoint = provider.endpoint.replace(/:[0-9]+/, ":8123");
+        }
+      }
+
+      if (provider.endpoint !== original) {
         dirty = true;
       }
     }

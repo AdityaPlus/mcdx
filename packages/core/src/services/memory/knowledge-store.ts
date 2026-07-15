@@ -1,6 +1,6 @@
 import { readFile, writeFile, mkdir } from "node:fs/promises";
 import path from "node:path";
-import type { HistoricalKnowledgeEntry, ThreadMemory, RunSummaryRecord } from "@mcodex/shared";
+import type { HistoricalKnowledgeEntry, ThreadMemory, RunSummaryRecord } from "@codenoker/shared";
 
 const STOP_WORDS = new Set([
   "the", "and", "for", "with", "that", "this", "from", "into",

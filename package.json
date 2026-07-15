@@ -1,5 +1,5 @@
 {
-  "name": "mcodex",
+  "name": "codenoker",
   "version": "0.1.0",
   "private": true,
   "workspaces": [
@@ -7,13 +7,14 @@
     "packages/*"
   ],
   "scripts": {
-    "build": "npm run build --workspace @mcodex/shared && npm run build --workspace @mcodex/core && npm run build --workspace @mcodex/desktop && npm run build --workspace @mcodex/ui",
-    "dev": "concurrently -k \"npm run dev --workspace @mcodex/ui\" \"npm run dev --workspace @mcodex/desktop\"",
+    "build": "npm run build --workspace @codenoker/shared && npm run build --workspace @codenoker/core && npm run build --workspace @codenoker/desktop && npm run build --workspace @codenoker/ui",
+    "dev": "concurrently -k \"npm run dev --workspace @codenoker/ui\" \"npm run dev --workspace @codenoker/desktop\"",
     "generate:icon": "node scripts/generate-icon.mjs",
-    "package:win": "npm run generate:icon && npm run build && npm run package:win --workspace @mcodex/desktop",
-    "start": "npm run build && npm run start --workspace @mcodex/desktop",
+    "package:win": "npm run generate:icon && npm run build && npm run package:win --workspace @codenoker/desktop",
+    "package:store": "npm run generate:icon && npm run build && npm run package:store --workspace @codenoker/desktop",
+    "start": "npm run build && npm run start --workspace @codenoker/desktop",
     "test:smoke": "npm run build && node scripts/smoke-test.mjs",
-    "typecheck": "npm run build --workspace @mcodex/shared && npm run typecheck --workspace @mcodex/core && npm run typecheck --workspace @mcodex/desktop && npm run typecheck --workspace @mcodex/ui"
+    "typecheck": "npm run build --workspace @codenoker/shared && npm run typecheck --workspace @codenoker/core && npm run typecheck --workspace @codenoker/desktop && npm run typecheck --workspace @codenoker/ui"
   },
   "devDependencies": {
     "@types/node": "^24.3.0",
