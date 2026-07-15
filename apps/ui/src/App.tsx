@@ -133,6 +133,7 @@ export default function App() {
   const [modelUrl, setModelUrl] = useState("");
   const [activeDownloads, setActiveDownloads] = useState<Record<string, ModelDownload>>({});
   const [downloadProgress, setDownloadProgress] = useState<Record<string, DownloadProgress>>({});
+  const [licenseInfo, setLicenseInfo] = useState<{ activated: boolean; trial_valid: boolean; days_left: number; machineId: string; purchaseUrl: string } | null>(null);
   const deferredThreadSearch = useDeferredValue(threadSearch).trim().toLowerCase();
   const deferredArtifactSearch = useDeferredValue(artifactSearch).trim().toLowerCase();
   const containerRef = useRef<HTMLDivElement | null>(null);
@@ -143,6 +144,8 @@ export default function App() {
   const llamaTerminalRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
+    void desktopApi.getLicenseInfo().then(setLicenseInfo).catch(console.error);
+
     void desktopApi
       .getSnapshot()
       .then((nextSnapshot) => {
@@ -1083,6 +1086,54 @@ export default function App() {
     setIsEventFeedNearBottom(true);
   }
 
+  async function handleRefreshLicense() {
+    setStatusMessage("Checking for updates...");
+    try {
+      const info = await desktopApi.refreshLicense();
+      setLicenseInfo(info);
+      if (info.activated || info.trial_valid) {
+        setStatusMessage("License updated!");
+      } else {
+        setActivationError("No active license found for this machine.");
+      }
+    } catch (err) {
+      setActivationError("Failed to sync with server.");
+    }
+  }
+
+  const isAuthorized = licenseInfo?.activated || licenseInfo?.trial_valid;
+
+  if (licenseInfo && !isAuthorized) {
+    return (
+      <div className="activation-screen">
+        <div className="activation-card">
+          <div className="brand-mark" style={{ width: 64, height: 64, margin: "0 auto 24px" }}>
+            <CodexMarkIcon />
+          </div>
+          <h1>Trial Expired</h1>
+          <p>Your 3-day trial of CodeNoker has ended. Please purchase a license to continue using the software.</p>
+
+          <div className="activation-field">
+            <label>Machine ID</label>
+            <div className="machine-id-box">
+              <code>{licenseInfo.machineId}</code>
+            </div>
+          </div>
+
+          <button className="activation-button" onClick={() => desktopApi.openPurchase()}>
+            Purchase License
+          </button>
+
+          <button className="ghost-button" style={{ width: "100%", marginTop: 12 }} onClick={handleRefreshLicense}>
+            I already paid (Check again)
+          </button>
+
+          {activationError && <p className="activation-error">{activationError}</p>}
+        </div>
+      </div>
+    );
+  }
+
   return (
     <div className="app-shell">
       <aside className="sidebar">
@@ -1173,7 +1224,7 @@ export default function App() {
           </button>
           <div className="footer-status">
             <span>{formatBridgeLabel(bridgeMode)}</span>
-            <span>{snapshot.settings.pythonPath ? "Python ready" : "Python not detected"}</span>
+            <span>{licenseInfo?.activated ? "Licensed" : `Trial: ${licenseInfo?.days_left} days left`}</span>
           </div>
         </div>
       </aside>

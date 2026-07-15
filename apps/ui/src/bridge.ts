@@ -87,6 +87,9 @@ export interface DesktopApi {
   cancelDownload(id: string): Promise<boolean>;
   getDownloads(): Promise<import("@codenoker/shared").ModelDownload[]>;
   listLocalModels(): Promise<Array<{ name: string; path: string }>>;
+  getLicenseInfo(): Promise<{ activated: boolean; trial_valid: boolean; days_left: number; machineId: string; purchaseUrl: string }>;
+  refreshLicense(): Promise<any>;
+  openPurchase(): Promise<void>;
   onDownloadProgress(listener: (progress: import("@codenoker/shared").DownloadProgress) => void): () => void;
 }
 
@@ -476,6 +479,15 @@ function createMockApi(): DesktopApi {
         { name: "mock-model-2.gguf", path: "/mock/mock-model-2.gguf" }
       ];
     },
+    async getLicenseInfo() {
+      return { activated: false, trial_valid: true, days_left: 3, machineId: "MOCK-MACHINE-ID-1234", purchaseUrl: "#" };
+    },
+    async refreshLicense() {
+      return { activated: true };
+    },
+    async openPurchase() {
+      console.log("Opening purchase page...");
+    },
     onSnapshot(listener) {
       snapshotListeners.add(listener);
       return () => snapshotListeners.delete(listener);
@@ -623,6 +635,15 @@ function createUnavailableApi(): DesktopApi {
       throw new Error("Desktop bridge unavailable.");
     },
     async listLocalModels() {
+      throw new Error("Desktop bridge unavailable.");
+    },
+    async getLicenseInfo() {
+      throw new Error("Desktop bridge unavailable.");
+    },
+    async refreshLicense() {
+      throw new Error("Desktop bridge unavailable.");
+    },
+    async openPurchase() {
       throw new Error("Desktop bridge unavailable.");
     },
     onSnapshot() {

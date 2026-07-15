@@ -2,27 +2,32 @@
   "name": "@codenoker/desktop",
   "version": "0.1.0",
   "private": true,
-  "type": "module",
   "description": "Windows-first Codex-style desktop app for orchestrating local and cloud coding runs.",
   "author": "Aditya",
   "license": "UNLICENSED",
   "main": "./dist/main.js",
   "scripts": {
     "build": "tsc -p tsconfig.json",
+    "build:protected": "tsc -p tsconfig.json && npx esbuild dist/main.js --bundle --platform=node --target=node24 --outfile=dist/main.bundled.js --external:electron && npx bytenode --compile --electron dist/main.bundled.js && node scripts/prepare-protected.cjs",
     "dev": "concurrently -k \"tsc -p tsconfig.json --watch --preserveWatchOutput\" \"wait-on tcp:5173 dist/main.js && cross-env VITE_DEV_SERVER_URL=http://localhost:5173 electron .\"",
-    "package:win": "electron-builder --win nsis",
-    "package:store": "electron-builder --win appx",
+    "package:win": "npm run build:protected && electron-builder --win nsis",
     "start": "electron .",
     "typecheck": "tsc -p tsconfig.json"
   },
   "dependencies": {
     "@codenoker/core": "0.1.0",
-    "@codenoker/shared": "0.1.0"
+    "@codenoker/shared": "0.1.0",
+    "bytenode": "^1.5.5",
+    "node-machine-id": "^1.1.12"
   },
   "devDependencies": {
+    "@vercel/ncc": "^0.44.1",
+    "bytenode": "^1.5.5",
     "cross-env": "^10.0.0",
     "electron": "41.1.1",
     "electron-builder": "^26.0.12",
+    "esbuild": "^0.28.1",
+    "javascript-obfuscator": "^4.1.1",
     "wait-on": "^8.0.3"
   },
   "build": {
@@ -45,29 +50,20 @@
       {
         "from": "../../bin",
         "to": "bin"
-      },
-      {
-        "from": "../../models",
-        "to": "models"
       }
     ],
     "win": {
       "icon": "build/icon.ico",
       "artifactName": "CodeNoker-${version}-Setup.${ext}",
-      "target": [ "nsis", "appx" ],
-      "signAndEditExecutable": false
+      "target": [
+        "nsis"
+      ]
     },
     "nsis": {
       "oneClick": false,
-      "allowToChangeInstallationDirectory": true
-    },
-    "appx": {
-      "publisher": "CN=1307DD94-E1CA-46FF-940A-E2642C258DA2",
-      "applicationId": "CodeNoker",
-      "identityName": "CodeNoker",
-      "publisherDisplayName": "NGXApp",
-      "displayName": "CodeNoker",
-      "languages": ["en-US"]
+      "allowToChangeInstallationDirectory": true,
+      "createDesktopShortcut": true,
+      "runAfterFinish": true
     }
   }
 }
