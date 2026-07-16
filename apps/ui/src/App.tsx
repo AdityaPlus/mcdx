@@ -145,43 +145,57 @@ export default function App() {
   const llamaTerminalRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
-    void desktopApi.getLicenseInfo().then(setLicenseInfo).catch(console.error);
+    desktopApi.getLicenseInfo()
+      .then(info => {
+        setLicenseInfo(info);
+        const authorized = info.activated || info.trial_valid;
+        if (!authorized) return;
 
-    void desktopApi
-      .getSnapshot()
-      .then((nextSnapshot) => {
-        startTransition(() => {
-          setSnapshot(nextSnapshot);
-          const projectId = nextSnapshot.projects[0]?.id || "";
-          setSelectedProjectId((current) => current || projectId);
-          const threadId = nextSnapshot.threads.find((thread) => thread.projectId === projectId)?.id || "";
-          setSelectedThreadId((current) => current || threadId);
-          setSelectedProviderId(
-            (current) =>
-              current ||
-              nextSnapshot.settings.defaultProviderId ||
-              nextSnapshot.providers[0]?.id ||
-              ""
-          );
-          setSelectedModel(
-            (current) =>
-              current ||
-              nextSnapshot.settings.defaultModel ||
-              nextSnapshot.providers[0]?.defaultModel ||
-              ""
-          );
-          setSettingsForm({
-            pythonPath: nextSnapshot.settings.pythonPath || "",
-            preferredEditor: nextSnapshot.settings.preferredEditor || "vscode",
-            approvalPolicy: nextSnapshot.settings.approvalPolicy || "manual",
-            cachedWebAccess: nextSnapshot.settings.cachedWebAccess,
-            modelsDir: nextSnapshot.settings.modelsDir || ""
+        // Core calls - only if authorized
+        desktopApi.getSnapshot()
+          .then((nextSnapshot) => {
+            startTransition(() => {
+              setSnapshot(nextSnapshot);
+              const projectId = nextSnapshot.projects[0]?.id || "";
+              setSelectedProjectId((current) => current || projectId);
+              const threadId = nextSnapshot.threads.find((thread) => thread.projectId === projectId)?.id || "";
+              setSelectedThreadId((current) => current || threadId);
+              setSelectedProviderId(
+                (current) =>
+                  current ||
+                  nextSnapshot.settings.defaultProviderId ||
+                  nextSnapshot.providers[0]?.id ||
+                  ""
+              );
+              setSelectedModel(
+                (current) =>
+                  current ||
+                  nextSnapshot.settings.defaultModel ||
+                  nextSnapshot.providers[0]?.defaultModel ||
+                  ""
+              );
+              setSettingsForm({
+                pythonPath: nextSnapshot.settings.pythonPath || "",
+                preferredEditor: nextSnapshot.settings.preferredEditor || "vscode",
+                approvalPolicy: nextSnapshot.settings.approvalPolicy || "trusted-workspace",
+                cachedWebAccess: nextSnapshot.settings.cachedWebAccess,
+                modelsDir: nextSnapshot.settings.modelsDir || ""
+              });
+            });
+          })
+          .catch((error) => {
+            console.error("Failed to load snapshot:", error);
           });
-        });
+
+        desktopApi.getLlamaArgs().then(setLlamaArgs).catch(() => {});
+        desktopApi.listLocalModels().then(setLocalModels).catch(() => {});
+        desktopApi.getDownloads().then(dls => {
+          const map: Record<string, ModelDownload> = {};
+          dls.forEach(d => map[d.id] = d);
+          setActiveDownloads(map);
+        }).catch(() => {});
       })
-      .catch((error) => {
-        setStatusMessage(error instanceof Error ? error.message : "Failed to load snapshot.");
-      });
+      .catch(console.error);
 
     const unsubscribeSnapshot = desktopApi.onSnapshot((nextSnapshot) => {
       startTransition(() => {
@@ -207,19 +221,12 @@ export default function App() {
         setSettingsForm({
           pythonPath: nextSnapshot.settings.pythonPath || "",
           preferredEditor: nextSnapshot.settings.preferredEditor || "vscode",
-          approvalPolicy: nextSnapshot.settings.approvalPolicy || "manual",
+          approvalPolicy: nextSnapshot.settings.approvalPolicy || "trusted-workspace",
           cachedWebAccess: nextSnapshot.settings.cachedWebAccess,
           modelsDir: nextSnapshot.settings.modelsDir || ""
         });
       });
     });
-
-    // const unsubscribeEvent = desktopApi.onEvent((event) => {
-    //   startTransition(() => {
-    //     // console.log("Updating event: ", event);
-    //     setEvents((current) => [event, ...current,].slice(0, 120));
-    //   });
-    // });
 
     const unsubscribeEvent = desktopApi.onEvent((event) => {
       startTransition(() => {
@@ -234,14 +241,6 @@ export default function App() {
       setLlamaLogs((current) => [...current, log].slice(-200));
     });
 
-    void desktopApi.getLlamaArgs().then(setLlamaArgs);
-    void desktopApi.listLocalModels().then(setLocalModels);
-    void desktopApi.getDownloads().then(dls => {
-      const map: Record<string, ModelDownload> = {};
-      dls.forEach(d => map[d.id] = d);
-      setActiveDownloads(map);
-    });
-
     const unsubscribeDownload = desktopApi.onDownloadProgress((prog: any) => {
       setDownloadProgress(prev => ({ ...prev, [prog.id]: prog }));
       if (prog.status === "completed" || prog.status === "error") {
@@ -249,13 +248,18 @@ export default function App() {
           const map: Record<string, ModelDownload> = {};
           dls.forEach(d => map[d.id] = d);
           setActiveDownloads(map);
-        });
-        void desktopApi.listLocalModels().then(setLocalModels);
+        }).catch(() => {});
+        void desktopApi.listLocalModels().then(setLocalModels).catch(() => {});
       }
     });
 
     const statusInterval = setInterval(() => {
-      void desktopApi.isLlamaRunning().then(setIsLlamaServerActive);
+      // Only poll llama status if authorized
+      desktopApi.getLicenseInfo().then(info => {
+        if (info.activated || info.trial_valid) {
+          desktopApi.isLlamaRunning().then(setIsLlamaServerActive).catch(() => {});
+        }
+      });
     }, 2000);
 
     return () => {
@@ -1753,12 +1757,12 @@ export default function App() {
                         readOnly
                         placeholder="Default app-data/models"
                       />
-                      <button className="ghost-button" onClick={handlePickModelsDir}>Change Folder</button>
+                      <button className="ghost-button" onClick={handlePickModelsDir}>Select Folder</button>
                     </div>
                   </div>
                 </div>
 
-                <div className="drawer-grid" style={{ marginBottom: "16px" }}>
+                {/* <div className="drawer-grid" style={{ marginBottom: "16px" }}>
                    <div className="drawer-field drawer-field-wide">
                     <span>Download Model from URL</span>
                     <div style={{ display: "flex", gap: "8px" }}>
@@ -1771,9 +1775,9 @@ export default function App() {
                       <button onClick={handleDownloadModel}>Download</button>
                     </div>
                   </div>
-                </div>
+                </div> */}
 
-                {Object.values(activeDownloads).length > 0 && (
+                {/* Object.values(activeDownloads).length > 0 && (
                   <div className="drawer-list" style={{ marginBottom: "16px" }}>
                     {Object.values(activeDownloads).map(dl => {
                       const prog = downloadProgress[dl.id] || { downloadedBytes: dl.downloadedBytes, totalBytes: dl.totalBytes, speed: 0 };
@@ -1803,7 +1807,7 @@ export default function App() {
                       );
                     })}
                   </div>
-                )}
+                ) */}
 
                 <div className="drawer-grid" style={{ marginBottom: "16px" }}>
                   <label className="drawer-field drawer-field-wide">
