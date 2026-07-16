@@ -1434,6 +1434,85 @@ svg {
   background: linear-gradient(135deg, var(--accent), var(--accent-2));
 }
 
+/* Modal System */
+.modal-overlay {
+  position: fixed;
+  top: 0;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: rgba(0, 0, 0, 0.85);
+  backdrop-filter: blur(12px);
+  z-index: 10000;
+  padding: 20px;
+  animation: fadeIn 200ms ease both;
+}
+
+.modal-content {
+  background: #111214;
+  border: 1px solid var(--line-strong);
+  border-radius: 1.5rem;
+  box-shadow: 0 30px 100px rgba(0,0,0,0.8);
+  width: 100%;
+  max-width: 440px;
+  overflow: hidden;
+  animation: modalPop 300ms cubic-bezier(0.34, 1.56, 0.64, 1) both;
+}
+
+@keyframes modalPop {
+  from { opacity: 0; transform: scale(0.95) translateY(10px); }
+  to { opacity: 1; transform: scale(1) translateY(0); }
+}
+
+.modal-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 1.5rem;
+  border-bottom: 1px solid var(--line);
+  background: rgba(255, 255, 255, 0.02);
+}
+
+.modal-header h2 {
+  margin: 0;
+  font-size: 1.25rem;
+  font-weight: 800;
+  color: var(--text);
+}
+
+.modal-body {
+  padding: 1.5rem;
+}
+
+.close-button {
+  width: 2.5rem;
+  height: 2.5rem;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: transparent;
+  color: var(--muted);
+  font-size: 2rem;
+  border-radius: 50%;
+  transition: all 150ms ease;
+  padding: 0;
+  margin: -10px;
+}
+
+.close-button:hover {
+  background: rgba(255, 255, 255, 0.1);
+  color: var(--text);
+  transform: rotate(90deg);
+}
+
+@keyframes fadeIn {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+
 .composer-meta {
   justify-content: space-between;
   gap: 0.7rem;

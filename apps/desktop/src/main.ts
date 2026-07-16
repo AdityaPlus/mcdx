@@ -13,7 +13,8 @@ import { spawn } from "node:child_process";
 import { CodexCore } from "@codenoker/core";
 
 // --- LICENSING SYSTEM CONFIG ---
-const API_BASE = "https://shreedevgajanankase.com/codenoker/server/api.php"; // CHANGE THIS
+const BASE_URL = "https://shreedevgajanankase.com/codenoker/server";
+const API_BASE = `${BASE_URL}/api.php`; // CHANGE THIS
 const LICENSE_FILE = path.join(app.getPath("userData"), "license.dat");
 
 class LicenseManager {
@@ -83,7 +84,7 @@ class LicenseManager {
     return {
       ...this.status,
       machineId: this.mid,
-      purchaseUrl: `https://your-domain.com/buy.php?machine_id=${this.mid}`
+      purchaseUrl: `${BASE_URL}/buy.php?machine_id=${this.mid}`
     };
   }
 }
@@ -211,7 +212,7 @@ async function bootstrap(): Promise<void> {
       : path.join(__dirname, "../../../models/mproj-local-model.gguf");
 
     currentLlamaArgs = [
-      "--model", fs.existsSync(modelPath) ? modelPath : "models/local-model.gguf",
+//       "--model", fs.existsSync(modelPath) ? modelPath : "models/local-model.gguf",
 //       "--mmproj", mModelPath,
       "--n-gpu-layers", "auto",
 //       "--n-cpu-moe", "40",
