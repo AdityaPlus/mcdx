@@ -1424,14 +1424,14 @@ export default function App() {
                   <p style={{ fontSize: 13, color: "#8b949e", maxWidth: 400, textAlign: "center" }}>
                     The local AI server is not running. Start it to enable autonomous building and workspace intelligence.
                   </p>
-                  <button
+                  {/*<button
                     className="hero-project"
                     style={{ background: "#238636", color: "#fff", borderColor: "#2ea043" }}
                     onClick={handleRestartLlama}
                   >
                     <ActivityIcon />
                     <span>Start AI Server</span>
-                  </button>
+                  </button> */}
                 </div>
               )}
             </div>
@@ -1908,11 +1908,11 @@ export default function App() {
                         </button>
                         <div style={{ flex: 1 }} />
                         {!isLlamaServerActive ? (
-                          <button onClick={handleRestartLlama} style={{ background: "#238636", color: "#fff", borderColor: "#2ea043" }}>
+                          <button onClick={handleRestartLlama} className="ghost-button" style={{ background: "#238636", color: "#fff", borderColor: "#2ea043" }}>
                             Start Server
                           </button>
                         ) : (
-                          <button onClick={handleStopLlama} style={{ background: "#da3633", color: "#fff", borderColor: "#f85149" }}>
+                          <button onClick={handleStopLlama} className="ghost-button" style={{ background: "#da3633", color: "#fff", borderColor: "#f85149" }}>
                             Unload Model
                           </button>
                         )}
