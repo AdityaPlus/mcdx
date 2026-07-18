@@ -3,145 +3,182 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>CodeNoker - Your Local & Cloud AI Coding Partner</title>
+    <title>CodeNoker | Your code. Your model. Your machine.</title>
     <link rel="stylesheet" href="styles.css">
     <link rel="preconnect" href="https://fonts.googleapis.com">
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;600;800&display=swap" rel="stylesheet">
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;700;800&display=swap" rel="stylesheet">
 </head>
 <body>
     <nav class="navbar">
         <div class="container">
             <div class="logo">
                 <div class="logo-icon"></div>
-                <strong>CodeNoker</strong>
+                CodeNoker
             </div>
-            <div class="nav-links">
+            <div class="nav-links" id="navLinks">
                 <a href="#features">Features</a>
-                <a href="#pricing">Pricing</a>
-                <a href="https://your-domain.com/docs" class="btn ghost">Docs</a>
-                <a href="#download" class="btn primary">Download</a>
+                <a href="#workflow">How it works</a>
+                <a href="#local-ai">Local AI</a>
+                <a href="https://your-domain.com/docs">Documentation</a>
+            </div>
+            <div class="nav-actions">
+                <a href="#download" class="btn ghost hide-mobile">
+                    <svg viewBox="0 0 24 24" width="16" height="16" fill="currentColor"><path d="M19 9h-4V3H9v6H5l7 7 7-7zM5 18v2h14v-2H5z"/></svg>
+                    Download for Windows
+                </a>
+                <button class="mobile-menu-toggle" id="menuToggle" aria-label="Toggle menu">
+                    <span></span>
+                    <span></span>
+                    <span></span>
+                </button>
             </div>
         </div>
     </nav>
 
     <header class="hero">
         <div class="container">
-            <div class="hero-content">
-                <div class="badge">Windows Native App</div>
-                <h1>Orchestrate AI Coding <br><span>Local or Cloud.</span></h1>
-                <p>CodeNoker bridges the gap between your local source code and powerful AI. Run local models with Llama.cpp or connect to world-class APIs, all inside a secure, private environment.</p>
-                <div class="hero-actions">
-                    <a href="#download" class="btn primary large">Download for Windows</a>
-                    <a href="#features" class="btn ghost large">See How it Works</a>
-                </div>
-                <div class="hero-meta">
-                    <span>3-day free trial</span>
-                    <span class="dot"></span>
-                    <span>No credit card required</span>
+            <h1>Your code. Your model. <br><span>Your machine.</span></h1>
+            <p>An autonomous coding agent that runs with local GGUF models on your PC. Build, modify, debug and understand real projects without mandatory cloud APIs or per-token billing.</p>
+
+            <div class="hero-actions">
+                <a href="#download" class="btn primary">Download for Windows</a>
+                <a href="#workflow" class="btn ghost">See how it works</a>
+            </div>
+
+            <div class="hero-preview">
+                <div class="mockup-container">
+                    <!-- Put actual app screenshot here -->
+                    <div class="mockup-img"></div>
                 </div>
             </div>
-            <div class="hero-preview">
-                <div class="preview-frame">
-                    <!-- Placeholder for App Screenshot -->
-                    <div class="screenshot-placeholder">
-                        <div class="ui-mockup">
-                            <div class="ui-sidebar"></div>
-                            <div class="ui-main">
-                                <div class="ui-line"></div>
-                                <div class="ui-line short"></div>
-                                <div class="ui-card"></div>
-                            </div>
-                        </div>
-                    </div>
-                </div>
+
+            <div class="hero-badges">
+                <span>Runs locally</span>
+                <span>Works with GGUF</span>
+                <span>No per-token billing</span>
             </div>
         </div>
     </header>
 
-    <section id="features" class="features">
+    <section id="workflow" class="workflow">
         <div class="container">
-            <div class="section-header">
-                <h2>Why CodeNoker?</h2>
-                <p>Designed for developers who value privacy, speed, and absolute control over their AI workflows.</p>
+            <h2>From request to working code.</h2>
+            <div class="steps-grid">
+                <div class="step-card">
+                    <div class="step-num">1.</div>
+                    <h3>Open a project</h3>
+                    <p>Select any local folder to start your coding session.</p>
+                </div>
+                <div class="step-card">
+                    <div class="step-num">2.</div>
+                    <h3>Describe what you want</h3>
+                    <p>Explain the feature or bug you're working on.</p>
+                </div>
+                <div class="step-card">
+                    <div class="step-num">3.</div>
+                    <h3>CodeNoker understands</h3>
+                    <p>The agent maps your workspace and context.</p>
+                </div>
+                <div class="step-card">
+                    <div class="step-num">4.</div>
+                    <h3>Agent edits & runs</h3>
+                    <p>Watch it modify files and run terminal commands.</p>
+                </div>
+                <div class="step-card">
+                    <div class="step-num">5.</div>
+                    <h3>Review the result</h3>
+                    <p>Verify the changes and merge them into your project.</p>
+                </div>
             </div>
+        </div>
+    </section>
+
+    <section id="features" class="features-section">
+        <div class="container">
             <div class="feature-grid">
                 <div class="feature-card">
-                    <div class="feature-icon">🔒</div>
-                    <h3>100% Private</h3>
-                    <p>Your workspace never leaves your machine. Use local LLMs for total data sovereignty.</p>
+                    <div class="feature-icon">⚙️</div>
+                    <div class="feature-content">
+                        <h3>Autonomous Coding</h3>
+                        <p>Inspects project, modifies files, executes commands, and debugs in real-time.</p>
+                    </div>
                 </div>
                 <div class="feature-card">
-                    <div class="feature-icon">🚀</div>
-                    <h3>Lightning Fast</h3>
-                    <p>Built as a native Windows application for maximum performance and low latency.</p>
+                    <div class="feature-icon">🧩</div>
+                    <div class="feature-content">
+                        <h3>Built for Local Models</h3>
+                        <p>Integrated llama.cpp server to configure your own GGUF models easily.</p>
+                    </div>
                 </div>
                 <div class="feature-card">
-                    <div class="feature-icon">🧠</div>
-                    <h3>Local Llama Support</h3>
-                    <p>Direct integration with Llama.cpp. Download and run GGUF models with one click.</p>
+                    <div class="feature-icon">📂</div>
+                    <div class="feature-content">
+                        <h3>Workspace Intelligence</h3>
+                        <p>Maps files, dependencies, and condition in full autonomous workflows.</p>
+                    </div>
                 </div>
                 <div class="feature-card">
-                    <div class="feature-icon">🛠️</div>
-                    <h3>Tool Orchestration</h3>
-                    <p>AI can read files, run terminal commands, and browse the web to get things done.</p>
+                    <div class="feature-icon">👁️</div>
+                    <div class="feature-content">
+                        <h3>See what your agent is doing</h3>
+                        <p>Full execution traces, changes, and commands visible at every step.</p>
+                    </div>
                 </div>
             </div>
         </div>
     </section>
 
-    <section id="pricing" class="pricing">
+    <section id="pricing" class="pricing-section">
         <div class="container">
-            <div class="pricing-card">
-                <div class="pricing-header">
-                    <h2>Lifetime Access</h2>
-                    <div class="price">$29.99<span>USD</span></div>
+            <div class="pricing-layout">
+                <div class="pricing-info">
+                    <h2>Own your <br>coding agent.</h2>
+                    <p>CodeNoker is local-first software. No subscription required. You keep the models, you keep the code.</p>
                 </div>
-                <ul class="pricing-features">
-                    <li>Unlimited Local Model usage</li>
-                    <li>Full Workspace Intelligence</li>
-                    <li>Terminal & Browser Tools</li>
-                    <li>Lifetime Updates</li>
-                    <li>Single Machine Activation</li>
-                </ul>
-                <a href="#download" class="btn primary large block">Get Started for Free</a>
-                <p class="pricing-footer">Try everything for 3 days before you buy.</p>
+                <div class="pricing-card">
+                    <h3>CodeNoker Personal</h3>
+                    <p style="font-size: 0.85rem; color: var(--text-muted); margin-bottom: 1rem;">One-time license</p>
+                    <div class="price-tag">₹999 <span>/ Lifetime</span></div>
+                    <ul class="pricing-list">
+                        <li>Full CodeNoker desktop app</li>
+                        <li>Local GGUF model support</li>
+                        <li>Integrated llama.cpp server</li>
+                        <li>Autonomous coding workflows</li>
+                        <li>No mandatory subscription</li>
+                        <li>No per-token charges from CodeNoker</li>
+                    </ul>
+                    <a href="#download" class="btn primary" style="width: 100%; justify-content: center; padding: 1rem;">Download for Windows</a>
+                    <p style="font-size: 0.75rem; color: #555; text-align: center; margin-top: 1rem;">
+                        GGUF models are downloaded separately. Hardware requirements depend on the model you choose.
+                    </p>
+                </div>
             </div>
         </div>
     </section>
 
-    <section id="download" class="download-section">
-        <div class="container">
-            <div class="download-box">
-                <h2>Ready to build better?</h2>
-                <p>Download the latest version of CodeNoker for Windows 10/11.</p>
-                <div class="download-actions">
-                    <a href="downloads/CodeNoker-0.1.0-Setup.exe" class="btn primary large">
-                        <svg viewBox="0 0 24 24" width="24" height="24" fill="currentColor"><path d="M19 9h-4V3H9v6H5l7 7 7-7zM5 18v2h14v-2H5z"/></svg>
-                        Download Installer
-                    </a>
-                </div>
-                <p class="version-info">Version 0.1.0 (Beta) &bull; ~120MB</p>
-            </div>
+    <div class="container" style="margin-bottom: 100px;">
+        <div style="background: linear-gradient(90deg, #1a1a1a, #0d0d0d); padding: 4rem; border-radius: 24px; border: 1px solid var(--border); text-align: center;">
+            <h2 style="font-size: 2.5rem; margin-bottom: 1rem;">Build locally. Ship differently.</h2>
+            <a href="#download" class="btn ghost">Download CodeNoker for Windows</a>
         </div>
-    </section>
+    </div>
 
     <footer>
         <div class="container">
-            <div class="footer-grid">
-                <div class="footer-brand">
-                    <strong>CodeNoker</strong>
-                    <p>Local-first AI Coding Orchestrator.</p>
-                </div>
+            <div class="footer-wrap">
+                <div class="logo" style="opacity: 0.6;">CodeNoker</div>
                 <div class="footer-links">
-                    <a href="#">Terms</a>
+                    <a href="#">Product</a>
+                    <a href="#">Documentation</a>
                     <a href="#">Privacy</a>
-                    <a href="mailto:support@your-domain.com">Support</a>
+                    <a href="#">Terms</a>
+                    <a href="#">Contact</a>
                 </div>
             </div>
-            <div class="footer-bottom">
-                &copy; 2026 CodeNoker. Built with bytenode for maximum security.
-            </div>
+            <p style="text-align: center; margin-top: 3rem; color: #333; font-size: 0.75rem;">
+                Local-First Al software development for Windows.
+            </p>
         </div>
     </footer>
 
