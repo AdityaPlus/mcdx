@@ -1211,7 +1211,8 @@ export default function App() {
           </button>
           <div className="brand-copy">
             <strong>CodeNoker</strong>
-            <span>{selectedProvider?.label || "Local AI"}</span>
+            {/*<span>{selectedProvider?.label || "Local Coding Agent"}</span>*/}
+            <span>Local Coding Agent</span>
           </div>
         </div>
 
@@ -1733,7 +1734,7 @@ export default function App() {
 
             {activePanel === "llama" ? (
               <section className="drawer-section">
-                <header className="drawer-header">
+                {/*<header className="drawer-header">
                   <div className="drawer-header-title">
                     <ActivityIcon />
                     <h3>Local AI Server Progress</h3>
@@ -1741,7 +1742,7 @@ export default function App() {
                   <button className="mini-icon-button" onClick={() => setActivePanel(null)}>
                     <CloseIcon />
                   </button>
-                </header>
+                </header>*/}
 
                 <div className="drawer-section-head">
                   <span>Model Management</span>
@@ -2748,6 +2749,10 @@ function getDrawerTitle(activePanel: PanelKey): string {
     return "Workspace intelligence";
   }
 
+  if (activePanel === "llama") {
+      return "Local AI Server";
+  }
+
   return "Panel";
 }
 
@@ -3042,16 +3047,59 @@ function IconBase({ children }: { children: ReactNode }) {
 
 function CodexMarkIcon() {
   return (
-    <IconBase>
-      <path
-        d="M12 3.25a4.2 4.2 0 0 1 3.34 1.63 4.22 4.22 0 0 1 5.31 5.3A4.2 4.2 0 0 1 19 16.84 4.22 4.22 0 0 1 12 20.75a4.21 4.21 0 0 1-7-3.9 4.22 4.22 0 0 1-1.66-6.67 4.22 4.22 0 0 1 5.31-5.3A4.2 4.2 0 0 1 12 3.25Z"
-        fill="none"
-        stroke="currentColor"
-        strokeWidth="1.6"
-        strokeLinejoin="round"
-      />
-      <path d="M8.8 12h6.4M12 8.8v6.4" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" />
-    </IconBase>
+//     <IconBase>
+//       <path
+//         d="M12 3.25a4.2 4.2 0 0 1 3.34 1.63 4.22 4.22 0 0 1 5.31 5.3A4.2 4.2 0 0 1 19 16.84 4.22 4.22 0 0 1 12 20.75a4.21 4.21 0 0 1-7-3.9 4.22 4.22 0 0 1-1.66-6.67 4.22 4.22 0 0 1 5.31-5.3A4.2 4.2 0 0 1 12 3.25Z"
+//         fill="none"
+//         stroke="currentColor"
+//         strokeWidth="1.6"
+//         strokeLinejoin="round"
+//       />
+//       <path d="M8.8 12h6.4M12 8.8v6.4" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" />
+//     </IconBase>
+        <IconBase>
+          {/* Outer circle */}
+          <circle
+            cx="12"
+            cy="12"
+            r="10.5"
+            fill="none"
+            stroke="currentColor"
+            strokeWidth="0.8"
+          />
+
+          {/* Main wheel rings */}
+          <circle
+            cx="12"
+            cy="12"
+            r="7.1"
+            fill="none"
+            stroke="currentColor"
+            strokeWidth="1.4"
+          />
+          <circle
+            cx="12"
+            cy="12"
+            r="5.1"
+            fill="none"
+            stroke="currentColor"
+            strokeWidth="1"
+          />
+
+          {/* 8 spokes */}
+          <path
+            d="
+              M12 4.9V19.1
+              M4.9 12H19.1
+              M7 7L17 17
+              M17 7L7 17
+            "
+            fill="none"
+            stroke="currentColor"
+            strokeWidth="1.2"
+            strokeLinecap="butt"
+          />
+        </IconBase>
   );
 }
 

@@ -371,79 +371,83 @@ function createApplicationMenu(): Menu {
     {
       label: "File",
       submenu: [
-        {
-          label: "Open Workspace Folder...",
-          click: async () => {
-            const selected = await pickWorkspace();
-            if (selected) {
-              await shell.openPath(selected);
-            }
-          }
-        },
-        {
-          label: "Open App Data",
-          click: async () => {
-            await shell.openPath(app.getPath("userData"));
-          }
-        },
-        {
-          label: "Open Renderer Build",
-          click: async () => {
-            await shell.openPath(path.dirname(resolveRendererEntry()));
-          }
-        },
-        { type: "separator" },
+//         {
+//           label: "Open Workspace Folder...",
+//           click: async () => {
+//             const selected = await pickWorkspace();
+//             if (selected) {
+//               await shell.openPath(selected);
+//             }
+//           }
+//         },
+//         {
+//           label: "Open App Data",
+//           click: async () => {
+//             await shell.openPath(app.getPath("userData"));
+//           }
+//         },
+//         {
+//           label: "Open Renderer Build",
+//           click: async () => {
+//             await shell.openPath(path.dirname(resolveRendererEntry()));
+//           }
+//         },
+//         { type: "separator" },
         { role: "quit", label: "Exit" }
       ]
     },
-    {
-      label: "Edit",
-      submenu: [
-        { role: "undo" },
-        { role: "redo" },
-        { type: "separator" },
-        { role: "cut" },
-        { role: "copy" },
-        { role: "paste" },
-        { role: "selectAll" }
-      ]
-    },
+//     {
+//       label: "Edit",
+//       submenu: [
+//         { role: "undo" },
+//         { role: "redo" },
+//         { type: "separator" },
+//         { role: "cut" },
+//         { role: "copy" },
+//         { role: "paste" },
+//         { role: "selectAll" }
+//       ]
+//     },
     {
       label: "View",
       submenu: [
-        { role: "reload" },
-        { role: "forceReload" },
-        { role: "toggleDevTools" },
-        { type: "separator" },
-        { role: "resetZoom" },
-        { role: "zoomIn" },
-        { role: "zoomOut" },
-        { type: "separator" },
+//         { role: "reload" },
+//         { role: "forceReload" },
+//         { role: "toggleDevTools" },
+//         { type: "separator" },
+//         { role: "resetZoom" },
+//         { role: "zoomIn" },
+//         { role: "zoomOut" },
+//         { type: "separator" },
         { role: "togglefullscreen" }
       ]
     },
     {
       label: "Window",
-      submenu: [{ role: "minimize" }, { role: "zoom" }, { role: "close" }]
-    },
-    {
-      label: "Help",
       submenu: [
-        {
-          label: "Open Project Repository",
-          click: async () => {
-            const repoPath = path.resolve(path.join(__dirname, "../../.."));
-            await shell.openPath(repoPath);
-          }
-        },
-        {
-          label: "Open Developer Tools",
-          click: () => {
-            mainWindow?.webContents.openDevTools({ mode: "detach" });
-          }
-        }
+          { role: "minimize" },
+//           { role: "zoom" },
+//           { role: "close" }
       ]
-    }
+    },
+//     {
+//       label: "Help",
+//       submenu: [
+//         {
+//           label: "Open Project Repository",
+//           click: async () => {
+//             const repoPath = path.resolve(path.join(__dirname, "../../.."));
+//             await shell.openPath(repoPath);
+//           }
+//         },
+//         {
+//           label: "Open Developer Tools",
+//           click: () => {
+//             mainWindow?.webContents.openDevTools({ mode: "detach" });
+//           }
+//         }
+//       ]
+//     }
   ];
 
   return Menu.buildFromTemplate(template);
