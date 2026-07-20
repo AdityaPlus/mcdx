@@ -4,17 +4,17 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>CodeNoker | Coming Soon - The Local-First AI Coding Agent</title>
-    <meta name="description" content="Get ready for CodeNoker, the first autonomous coding agent that runs entirely on your local machine using GGUF models. Join the waitlist for the launch.">
+    <meta name="description" content="Get ready for CodeNoker, the autonomous coding agent that runs entirely on your local machine using GGUF models. Join the waitlist for the launch.">
     <meta name="keywords" content="AI coding agent, local AI, GGUF models, coming soon, CodeNoker, autonomous developer agent">
 
     <!-- Open Graph / Facebook -->
     <meta property="og:type" content="website">
-    <meta property="og:url" content="https://shreedevgajanankase.com/codenoker/coming-soon.html">
+    <meta property="og:url" content="https://codenoker.in">
     <meta property="og:title" content="CodeNoker | Launching Soon">
-    <meta property="og:description" content="Your machine. Your code. Your AI. The future of local-first autonomous development is coming.">
-    <meta property="og:image" content="https://shreedevgajanankase.com/codenoker/assets/og-image.png">
+    <meta property="og:description" content="Your machine. Your code. Your AI. The future of local autonomous development is coming.">
+    <meta property="og:image" content="https://codenoker.in/assets/og-image.png">
 
-    <link rel="icon" type="image/svg+xml" href="assets/favicon.svg">
+    <link rel="icon" type="image/svg+xml" href="assets/icon.ico">
     <link rel="stylesheet" href="styles.css">
     <link rel="preconnect" href="https://fonts.googleapis.com">
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
@@ -189,14 +189,14 @@
     <div class="coming-soon-wrapper">
         <div class="cs-logo">
             <div class="logo" style="font-size: 1.5rem;">
-                <img src="assets/favicon.svg" alt="CodeNoker" style="width: 32px; height: 32px;">
+                <img src="assets/icon.ico" alt="CodeNoker" style="width: 32px; height: 32px;">
                 CodeNoker
             </div>
         </div>
 
         <div class="cs-content">
             <h1>Coming Soon</h1>
-            <p>We're building the first truly autonomous, local-first coding agent. No cloud tokens, no lag, just pure machine intelligence on your hardware.</p>
+            <p>We're building truly autonomous, local coding agent. No cloud tokens, no lag, just pure machine intelligence, easy to use, on your hardware.</p>
 
             <form class="notify-form" id="notifyForm">
                 <input type="email" id="emailInput" placeholder="Enter your email address" required>
@@ -226,7 +226,7 @@
             msg.style.color = 'inherit';
 
             try {
-                const response = await fetch('https://shreedevgajanankase.com/codenoker/server/notify.php', {
+                const response = await fetch('https://codenoker.in/server/notify.php', {
                     method: 'POST',
                     headers: { 'Content-Type': 'application/json' },
                     body: JSON.stringify({ email })
