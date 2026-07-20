@@ -37,6 +37,10 @@ $downloads_per_day = $db->query("SELECT DATE(created_at) as date, COUNT(*) as co
     </style>
 </head>
 <body>
+    <div style="margin-bottom: 20px; font-size: 14px;">
+        <a href="admin.php" style="color: #ff7e33; font-weight: bold; text-decoration: none; margin-right: 20px;">Analytics Dashboard</a>
+        <a href="admin_emails.php" style="color: #888; text-decoration: none;">Email Subscribers</a>
+    </div>
     <h1>CodeNoker Dashboard</h1>
 
     <div class="stats-grid">

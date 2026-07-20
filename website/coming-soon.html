@@ -3,7 +3,17 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>Coming Soon | CodeNoker</title>
+    <title>CodeNoker | Coming Soon - The Local-First AI Coding Agent</title>
+    <meta name="description" content="Get ready for CodeNoker, the first autonomous coding agent that runs entirely on your local machine using GGUF models. Join the waitlist for the launch.">
+    <meta name="keywords" content="AI coding agent, local AI, GGUF models, coming soon, CodeNoker, autonomous developer agent">
+
+    <!-- Open Graph / Facebook -->
+    <meta property="og:type" content="website">
+    <meta property="og:url" content="https://shreedevgajanankase.com/codenoker/coming-soon.html">
+    <meta property="og:title" content="CodeNoker | Launching Soon">
+    <meta property="og:description" content="Your machine. Your code. Your AI. The future of local-first autonomous development is coming.">
+    <meta property="og:image" content="https://shreedevgajanankase.com/codenoker/assets/og-image.png">
+
     <link rel="icon" type="image/svg+xml" href="assets/favicon.svg">
     <link rel="stylesheet" href="styles.css">
     <link rel="preconnect" href="https://fonts.googleapis.com">
@@ -188,15 +198,58 @@
             <h1>Coming Soon</h1>
             <p>We're building the first truly autonomous, local-first coding agent. No cloud tokens, no lag, just pure machine intelligence on your hardware.</p>
 
-            <form class="notify-form" onsubmit="event.preventDefault(); alert('We will notify you soon!');">
-                <input type="email" placeholder="Enter your email address" required>
-                <button type="submit">Notify Me</button>
+            <form class="notify-form" id="notifyForm">
+                <input type="email" id="emailInput" placeholder="Enter your email address" required>
+                <button type="submit" id="submitBtn">Notify Me</button>
             </form>
+            <p id="responseMsg" style="margin-top: 1rem; font-size: 0.9rem; min-height: 1.2rem;"></p>
         </div>
 
         <div class="cs-footer">
             &copy; 2026 CodeNoker. Your machine. Your code.
         </div>
     </div>
+
+    <script>
+        const form = document.getElementById('notifyForm');
+        const input = document.getElementById('emailInput');
+        const btn = document.getElementById('submitBtn');
+        const msg = document.getElementById('responseMsg');
+
+        form.addEventListener('submit', async (e) => {
+            e.preventDefault();
+            const email = input.value;
+
+            btn.disabled = true;
+            btn.textContent = 'Sending...';
+            msg.textContent = '';
+            msg.style.color = 'inherit';
+
+            try {
+                const response = await fetch('https://shreedevgajanankase.com/codenoker/server/notify.php', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ email })
+                });
+
+                const data = await response.json();
+
+                if (data.success) {
+                    msg.textContent = data.message;
+                    msg.style.color = '#00ffaa';
+                    input.value = '';
+                } else {
+                    msg.textContent = data.error || 'Something went wrong.';
+                    msg.style.color = '#ff4444';
+                }
+            } catch (err) {
+                msg.textContent = 'Failed to connect to server.';
+                msg.style.color = '#ff4444';
+            } finally {
+                btn.disabled = false;
+                btn.textContent = 'Notify Me';
+            }
+        });
+    </script>
 </body>
 </html>
