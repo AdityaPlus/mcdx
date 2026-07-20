@@ -1,0 +1,202 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Coming Soon | CodeNoker</title>
+    <link rel="icon" type="image/svg+xml" href="assets/favicon.svg">
+    <link rel="stylesheet" href="styles.css">
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;700;800&display=swap" rel="stylesheet">
+    <style>
+        body, html {
+            height: 100%;
+            overflow: hidden;
+        }
+        .coming-soon-wrapper {
+            height: 100vh;
+            display: flex;
+            flex-direction: column;
+            justify-content: center;
+            align-items: center;
+            text-align: center;
+            background: radial-gradient(circle at center, #1a1a1a 0%, #0d0d0d 100%);
+            padding: 2rem;
+        }
+        .cs-logo {
+            margin-bottom: 3rem;
+            animation: fadeInDown 0.8s ease-out;
+        }
+        .cs-content h1 {
+            font-size: 5rem;
+            font-weight: 800;
+            letter-spacing: -0.05em;
+            margin-bottom: 1rem;
+            background: linear-gradient(to bottom, #fff 40%, #555 100%);
+            -webkit-background-clip: text;
+            -webkit-text-fill-color: transparent;
+            animation: fadeInUp 0.8s ease-out 0.2s both;
+        }
+        .cs-content p {
+            font-size: 1.2rem;
+            color: var(--text-muted);
+            max-width: 600px;
+            margin: 0 auto 3rem;
+            animation: fadeInUp 0.8s ease-out 0.4s both;
+        }
+        .notify-form {
+            display: flex;
+            gap: 10px;
+            width: 100%;
+            max-width: 450px;
+            margin: 0 auto;
+            background: rgba(255,255,255,0.03);
+            padding: 8px;
+            border: 1px solid var(--border);
+            border-radius: 12px;
+            animation: fadeInUp 0.8s ease-out 0.6s both;
+        }
+        .notify-form input {
+            flex: 1;
+            background: transparent;
+            border: none;
+            color: #fff;
+            padding: 0 1rem;
+            font-family: inherit;
+            font-size: 1rem;
+            outline: none;
+        }
+        .notify-form button {
+            background: var(--accent);
+            color: #000;
+            border: none;
+            padding: 0.8rem 1.5rem;
+            border-radius: 8px;
+            font-weight: 700;
+            cursor: pointer;
+            transition: 0.2s;
+        }
+        .notify-form button:hover {
+            transform: scale(1.02);
+            box-shadow: 0 0 20px var(--accent-glow);
+        }
+
+        .cs-footer {
+            position: absolute;
+            bottom: 40px;
+            color: var(--text-muted);
+            font-size: 0.85rem;
+            animation: fadeIn 1.5s ease-out 1s both;
+        }
+
+        .glow-orb {
+            position: absolute;
+            width: 400px;
+            height: 400px;
+            background: var(--accent);
+            filter: blur(150px);
+            opacity: 0.1;
+            border-radius: 50%;
+            z-index: -1;
+            top: 50%;
+            left: 50%;
+            transform: translate(-50%, -50%);
+            animation: pulse 4s infinite alternate;
+        }
+
+        @keyframes fadeInUp {
+            from { opacity: 0; transform: translateY(30px); }
+            to { opacity: 1; transform: translateY(0); }
+        }
+        @keyframes fadeInDown {
+            from { opacity: 0; transform: translateY(-30px); }
+            to { opacity: 1; transform: translateY(0); }
+        }
+        @keyframes fadeIn {
+            from { opacity: 0; }
+            to { opacity: 1; }
+        }
+        @keyframes pulse {
+            from { opacity: 0.05; transform: translate(-50%, -50%) scale(0.9); }
+            to { opacity: 0.15; transform: translate(-50%, -50%) scale(1.1); }
+        }
+
+        @media (max-width: 768px) {
+            .cs-content h1 { font-size: 3.5rem; }
+            .cs-content p { font-size: 1.1rem; }
+            .notify-form {
+                flex-direction: column;
+                background: transparent;
+                border: none;
+                padding: 0;
+            }
+            .notify-form input {
+                background: var(--card-bg);
+                border: 1px solid var(--border);
+                border-radius: 12px;
+                height: 56px;
+                min-height: 56px;
+                margin-bottom: 12px;
+                width: 100%;
+                text-align: center;
+                display: block;
+                box-sizing: border-box;
+            }
+            .notify-form button {
+                height: 56px;
+                min-height: 56px;
+                width: 100%;
+                box-sizing: border-box;
+            }
+        }
+
+        @media (max-width: 480px) {
+            .coming-soon-wrapper {
+                padding: 1rem;
+                height: auto;
+                min-height: 100vh;
+                overflow-y: auto;
+            }
+            body, html {
+                overflow-y: auto;
+            }
+            .cs-content h1 { font-size: 2.5rem; line-height: 1.1; }
+            .cs-content p { font-size: 1rem; margin-bottom: 2rem; }
+            .cs-logo { margin-bottom: 2rem; }
+            .cs-footer {
+                position: relative;
+                bottom: auto;
+                margin-top: 3rem;
+                padding-bottom: 2rem;
+            }
+        }
+    </style>
+</head>
+<body>
+    <div class="glow-orb"></div>
+
+    <div class="coming-soon-wrapper">
+        <div class="cs-logo">
+            <div class="logo" style="font-size: 1.5rem;">
+                <img src="assets/favicon.svg" alt="CodeNoker" style="width: 32px; height: 32px;">
+                CodeNoker
+            </div>
+        </div>
+
+        <div class="cs-content">
+            <h1>Coming Soon</h1>
+            <p>We're building the first truly autonomous, local-first coding agent. No cloud tokens, no lag, just pure machine intelligence on your hardware.</p>
+
+            <form class="notify-form" onsubmit="event.preventDefault(); alert('We will notify you soon!');">
+                <input type="email" placeholder="Enter your email address" required>
+                <button type="submit">Notify Me</button>
+            </form>
+        </div>
+
+        <div class="cs-footer">
+            &copy; 2026 CodeNoker. Your machine. Your code.
+        </div>
+    </div>
+</body>
+</html>
