@@ -11,13 +11,61 @@ if (!isset($_SERVER['PHP_AUTH_USER']) || $_SERVER['PHP_AUTH_USER'] !== $admin_us
     die('Unauthorized');
 }
 
+// Helper function to send launch email
+function sendLaunchEmail($email) {
+    $subject = "CodeNoker is Live! 🚀 Your local AI coding agent is here.";
+    $message = "
+    <html>
+    <body style='font-family: sans-serif; line-height: 1.6; color: #333;'>
+        <div style='max-width: 600px; margin: 0 auto; padding: 20px; border: 1px solid #eee; border-radius: 10px;'>
+            <h2 style='color: #ff7e33;'>CodeNoker has officially launched!</h2>
+            <p>Hello,</p>
+            <p>Thank you for your interest in <strong>CodeNoker</strong>. We are excited to announce that the first truly autonomous, local-first AI coding agent is now available for download.</p>
+            <p><strong>Why CodeNoker?</strong></p>
+            <ul>
+                <li><strong>Local-First:</strong> Runs entirely on your hardware.</li>
+                <li><strong>Privacy:</strong> Your code never leaves your machine.</li>
+                <li><strong>No Subscriptions:</strong> Zero per-token cloud costs.</li>
+            </ul>
+            <div style='margin: 30px 0;'>
+                <a href='https://codenoker.in/' style='background: #ff7e33; color: #000; padding: 12px 25px; text-decoration: none; font-weight: bold; border-radius: 5px;'>Download Now for Windows</a>
+            </div>
+            <p>Happy coding,<br>The CodeNoker Team</p>
+            <hr style='border: 0; border-top: 1px solid #eee; margin-top: 30px;'>
+            <p style='font-size: 12px; color: #888;'>&copy; 2026 CodeNoker. Your code. Your model. Your machine.</p>
+        </div>
+    </body>
+    </html>
+    ";
+
+    $headers = "MIME-Version: 1.0" . "\r\n";
+    $headers .= "Content-type:text/html;charset=UTF-8" . "\r\n";
+    $headers .= 'From: CodeNoker <noreply@codenoker.in>' . "\r\n";
+
+    return mail($email, $subject, $message, $headers);
+}
+
 // Handle notification actions
 if (isset($_POST['action'])) {
     if ($_POST['action'] === 'notify' && isset($_POST['id'])) {
-        $stmt = $db->prepare("UPDATE email_subscribers SET status = 'notified' WHERE id = ?");
+        $stmt = $db->prepare("SELECT email FROM email_subscribers WHERE id = ?");
         $stmt->execute([$_POST['id']]);
+        $email = $stmt->fetchColumn();
+
+        if ($email && sendLaunchEmail($email)) {
+            $stmt = $db->prepare("UPDATE email_subscribers SET status = 'notified' WHERE id = ?");
+            $stmt->execute([$_POST['id']]);
+        }
     } elseif ($_POST['action'] === 'notify_all') {
-        $db->query("UPDATE email_subscribers SET status = 'notified' WHERE status = 'pending'");
+        $stmt = $db->query("SELECT id, email FROM email_subscribers WHERE status = 'pending'");
+        $pending = $stmt->fetchAll();
+
+        foreach ($pending as $sub) {
+            if (sendLaunchEmail($sub['email'])) {
+                $stmt = $db->prepare("UPDATE email_subscribers SET status = 'notified' WHERE id = ?");
+                $stmt->execute([$sub['id']]);
+            }
+        }
     }
     header("Location: admin_emails.php");
     exit;
