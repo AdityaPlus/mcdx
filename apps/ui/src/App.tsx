@@ -130,9 +130,6 @@ export default function App() {
   const [llamaArgs, setLlamaArgs] = useState<string[]>([]);
   const [isLlamaServerActive, setIsLlamaServerActive] = useState(false);
   const [localModels, setLocalModels] = useState<Array<{ name: string; path: string }>>([]);
-  const [modelUrl, setModelUrl] = useState("");
-  const [activeDownloads, setActiveDownloads] = useState<Record<string, ModelDownload>>({});
-  const [downloadProgress, setDownloadProgress] = useState<Record<string, DownloadProgress>>({});
   const [licenseInfo, setLicenseInfo] = useState<{ activated: boolean; trial_valid: boolean; days_left: number; machineId: string; purchaseUrl: string } | null>(null);
   const [activationError, setActivationError] = useState("");
   const deferredThreadSearch = useDeferredValue(threadSearch).trim().toLowerCase();
@@ -189,11 +186,6 @@ export default function App() {
 
         desktopApi.getLlamaArgs().then(setLlamaArgs).catch(() => {});
         desktopApi.listLocalModels().then(setLocalModels).catch(() => {});
-        desktopApi.getDownloads().then(dls => {
-          const map: Record<string, ModelDownload> = {};
-          dls.forEach(d => map[d.id] = d);
-          setActiveDownloads(map);
-        }).catch(() => {});
       })
       .catch(console.error);
 
@@ -241,18 +233,6 @@ export default function App() {
       setLlamaLogs((current) => [...current, log].slice(-200));
     });
 
-    const unsubscribeDownload = desktopApi.onDownloadProgress((prog: any) => {
-      setDownloadProgress(prev => ({ ...prev, [prog.id]: prog }));
-      if (prog.status === "completed" || prog.status === "error") {
-        void desktopApi.getDownloads().then(dls => {
-          const map: Record<string, ModelDownload> = {};
-          dls.forEach(d => map[d.id] = d);
-          setActiveDownloads(map);
-        }).catch(() => {});
-        void desktopApi.listLocalModels().then(setLocalModels).catch(() => {});
-      }
-    });
-
     const statusInterval = setInterval(() => {
       // Only poll llama status if authorized
       desktopApi.getLicenseInfo().then(info => {
@@ -266,7 +246,6 @@ export default function App() {
       unsubscribeSnapshot();
       unsubscribeEvent();
       unsubscribeLlama();
-      unsubscribeDownload();
       clearInterval(statusInterval);
     };
   }, []);
@@ -703,17 +682,6 @@ export default function App() {
     } catch (err) {
       console.error("Failed to pick models folder:", err);
       setStatusMessage(err instanceof Error ? err.message : "Failed to pick models folder");
-    }
-  }
-
-  async function handleDownloadModel() {
-    if (!modelUrl.trim()) return;
-    try {
-      const dl = await desktopApi.downloadModel(modelUrl);
-      setActiveDownloads(prev => ({ ...prev, [dl.id]: dl }));
-      setModelUrl("");
-    } catch (err) {
-      setStatusMessage(err instanceof Error ? err.message : "Download failed");
     }
   }
 
@@ -1762,53 +1730,6 @@ export default function App() {
                     </div>
                   </div>
                 </div>
-
-                {/* <div className="drawer-grid" style={{ marginBottom: "16px" }}>
-                   <div className="drawer-field drawer-field-wide">
-                    <span>Download Model from URL</span>
-                    <div style={{ display: "flex", gap: "8px" }}>
-                      <input
-                        style={{ flex: 1 }}
-                        value={modelUrl}
-                        onChange={(e) => setModelUrl(e.target.value)}
-                        placeholder="https://huggingface.co/.../model.gguf"
-                      />
-                      <button onClick={handleDownloadModel}>Download</button>
-                    </div>
-                  </div>
-                </div> */}
-
-                {/* Object.values(activeDownloads).length > 0 && (
-                  <div className="drawer-list" style={{ marginBottom: "16px" }}>
-                    {Object.values(activeDownloads).map(dl => {
-                      const prog = downloadProgress[dl.id] || { downloadedBytes: dl.downloadedBytes, totalBytes: dl.totalBytes, speed: 0 };
-                      const percent = prog.totalBytes > 0 ? (prog.downloadedBytes / prog.totalBytes) * 100 : 0;
-                      return (
-                        <div key={dl.id} className="artifact-card" style={{ padding: "12px" }}>
-                          <div style={{ display: "flex", justifyContent: "space-between", marginBottom: "8px" }}>
-                            <strong>{dl.fileName}</strong>
-                            <span>{prog.status || dl.status}</span>
-                          </div>
-                          <div style={{ height: "4px", background: "#30363d", borderRadius: "2px", overflow: "hidden", marginBottom: "8px" }}>
-                            <div style={{ height: "100%", background: "#238636", width: `${percent}%`, transition: "width 0.3s" }} />
-                          </div>
-                          <div style={{ display: "flex", justifyContent: "space-between", fontSize: "11px", color: "#8b949e" }}>
-                            <span>{(prog.downloadedBytes / 1024 / 1024).toFixed(1)} MB / {(prog.totalBytes / 1024 / 1024).toFixed(1)} MB</span>
-                            <span>{(prog.speed / 1024 / 1024).toFixed(2)} MB/s</span>
-                          </div>
-                          <div className="drawer-actions" style={{ marginTop: "8px" }}>
-                            {dl.status === "downloading" ? (
-                              <button className="ghost-button" onClick={() => desktopApi.pauseDownload(dl.id)}>Pause</button>
-                            ) : dl.status === "paused" ? (
-                              <button className="ghost-button" onClick={() => desktopApi.resumeDownload(dl.id)}>Resume</button>
-                            ) : null}
-                            <button className="ghost-button" onClick={() => desktopApi.cancelDownload(dl.id)}>Cancel</button>
-                          </div>
-                        </div>
-                      );
-                    })}
-                  </div>
-                ) */}
 
                 <div className="drawer-grid" style={{ marginBottom: "16px" }}>
                   <label className="drawer-field drawer-field-wide">

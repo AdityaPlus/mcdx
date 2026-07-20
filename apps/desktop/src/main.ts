@@ -130,24 +130,6 @@ function getModelsDir(): string {
   return defaultDir;
 }
 
-interface ModelDownload {
-  id: string;
-  url: string;
-  fileName: string;
-  filePath: string;
-  totalBytes: number;
-  downloadedBytes: number;
-  status: "downloading" | "paused" | "completed" | "error" | "cancelled";
-  errorMessage?: string;
-  createdAt: string;
-}
-
-const downloads = new Map<string, {
-  info: ModelDownload;
-  request?: http.ClientRequest;
-  writeStream?: fs.WriteStream;
-}>();
-
 app.setName("CodeNoker");
 
 if (process.platform === "win32") {
@@ -292,6 +274,7 @@ async function createMainWindow(): Promise<void> {
     backgroundColor: "#10161c",
     show: false,
     title: "CodeNoker",
+    icon: path.join(__dirname, "icon.ico"),
     webPreferences: {
       preload: path.join(__dirname, "preload.js"),
       contextIsolation: true,
@@ -530,65 +513,6 @@ function registerIpcHandlers(): void {
   ipcMain.handle("codenoker:getLlamaArgs", () => currentLlamaArgs);
   ipcMain.handle("codenoker:isLlamaRunning", () => llamaProcess !== null);
 
-  ipcMain.handle("codenoker:downloadModel", async (_event, url: string) => {
-    const id = crypto.randomUUID();
-    const fileName = path.basename(new URL(url).pathname) || "model.gguf";
-    const filePath = path.join(getModelsDir(), fileName);
-
-    const info: ModelDownload = {
-      id,
-      url,
-      fileName,
-      filePath,
-      totalBytes: 0,
-      downloadedBytes: 0,
-      status: "downloading",
-      createdAt: new Date().toISOString()
-    };
-
-    const downloadState = { info };
-    downloads.set(id, downloadState);
-    startDownloadTask(id);
-    return info;
-  });
-
-  ipcMain.handle("codenoker:pauseDownload", (_event, id: string) => {
-    const state = downloads.get(id);
-    if (state && state.info.status === "downloading") {
-      state.request?.destroy();
-      state.writeStream?.end();
-      state.info.status = "paused";
-      return true;
-    }
-    return false;
-  });
-
-  ipcMain.handle("codenoker:resumeDownload", (_event, id: string) => {
-    const state = downloads.get(id);
-    if (state && state.info.status === "paused") {
-      state.info.status = "downloading";
-      startDownloadTask(id);
-      return true;
-    }
-    return false;
-  });
-
-  ipcMain.handle("codenoker:cancelDownload", (_event, id: string) => {
-    const state = downloads.get(id);
-    if (state) {
-      state.request?.destroy();
-      state.writeStream?.end();
-      if (fs.existsSync(state.info.filePath)) {
-        fs.unlinkSync(state.info.filePath);
-      }
-      downloads.delete(id);
-      return true;
-    }
-    return false;
-  });
-
-  ipcMain.handle("codenoker:getDownloads", () => Array.from(downloads.values()).map(s => s.info));
-
   ipcMain.handle("codenoker:listLocalModels", async () => {
     const modelsDir = getModelsDir();
     if (!fs.existsSync(modelsDir)) return [];
@@ -685,94 +609,6 @@ async function pickModelsDir(): Promise<string | null> {
 }
 
 app.whenReady().then(bootstrap);
-
-function startDownloadTask(id: string) {
-  const state = downloads.get(id);
-  if (!state) return;
-
-  const { info } = state;
-  const options: any = {
-    headers: {}
-  };
-
-  if (info.downloadedBytes > 0) {
-    options.headers["Range"] = `bytes=${info.downloadedBytes}-`;
-  }
-
-  const performRequest = (requestUrl: string) => {
-    const req = https.get(requestUrl, options, (res) => {
-      if (res.statusCode === 301 || res.statusCode === 302) {
-        performRequest(res.headers.location!);
-        return;
-      }
-
-      if (res.statusCode === 200 || res.statusCode === 206) {
-        if (res.statusCode === 200) {
-          info.totalBytes = parseInt(res.headers["content-length"] || "0", 10);
-          info.downloadedBytes = 0;
-        }
-
-        const writeStream = fs.createWriteStream(info.filePath, { flags: info.downloadedBytes > 0 ? "a" : "w" });
-        state.writeStream = writeStream;
-
-        let lastUpdate = Date.now();
-        let lastDownloaded = info.downloadedBytes;
-
-        res.on("data", (chunk) => {
-          info.downloadedBytes += chunk.length;
-          writeStream.write(chunk);
-
-          const now = Date.now();
-          if (now - lastUpdate > 500) {
-            const speed = (info.downloadedBytes - lastDownloaded) / ((now - lastUpdate) / 1000);
-            mainWindow?.webContents.send("codenoker:download-progress", {
-              id,
-              downloadedBytes: info.downloadedBytes,
-              totalBytes: info.totalBytes,
-              speed
-            });
-            lastUpdate = now;
-            lastDownloaded = info.downloadedBytes;
-          }
-        });
-
-        res.on("end", () => {
-          writeStream.end();
-          if (info.downloadedBytes >= info.totalBytes) {
-            info.status = "completed";
-            mainWindow?.webContents.send("codenoker:download-progress", {
-              id,
-              downloadedBytes: info.downloadedBytes,
-              totalBytes: info.totalBytes,
-              speed: 0,
-              status: "completed"
-            });
-          }
-        });
-
-        res.on("error", (err) => {
-          info.status = "error";
-          info.errorMessage = err.message;
-          mainWindow?.webContents.send("codenoker:download-progress", { id, status: "error", errorMessage: err.message });
-        });
-      } else {
-        info.status = "error";
-        info.errorMessage = `Server responded with ${res.statusCode}`;
-        mainWindow?.webContents.send("codenoker:download-progress", { id, status: "error", errorMessage: info.errorMessage });
-      }
-    });
-
-    req.on("error", (err) => {
-      info.status = "error";
-      info.errorMessage = err.message;
-      mainWindow?.webContents.send("codenoker:download-progress", { id, status: "error", errorMessage: err.message });
-    });
-
-    state.request = req;
-  };
-
-  performRequest(info.url);
-}
 
 app.on("window-all-closed", () => {
   if (process.platform !== "darwin") {

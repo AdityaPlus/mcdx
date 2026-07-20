@@ -81,16 +81,14 @@ export interface DesktopApi {
   stopLlama(): Promise<boolean>;
   getLlamaArgs(): Promise<string[]>;
   isLlamaRunning(): Promise<boolean>;
-  downloadModel(url: string): Promise<import("@codenoker/shared").ModelDownload>;
-  pauseDownload(id: string): Promise<boolean>;
-  resumeDownload(id: string): Promise<boolean>;
-  cancelDownload(id: string): Promise<boolean>;
-  getDownloads(): Promise<import("@codenoker/shared").ModelDownload[]>;
   listLocalModels(): Promise<Array<{ name: string; path: string }>>;
   getLicenseInfo(): Promise<{ activated: boolean; trial_valid: boolean; days_left: number; machineId: string; purchaseUrl: string }>;
   refreshLicense(): Promise<any>;
   openPurchase(): Promise<void>;
-  onDownloadProgress(listener: (progress: import("@codenoker/shared").DownloadProgress) => void): () => void;
+  onSnapshot(listener: (snapshot: Snapshot) => void): () => void;
+  onEvent(listener: (event: RunEvent) => void): () => void;
+  onLlamaLog(listener: (log: string) => void): () => void;
+  onLlamaProgress(listener: (progress: { percentage: number; text: string }) => void): () => void;
 }
 
 
@@ -449,30 +447,6 @@ function createMockApi(): DesktopApi {
     async isLlamaRunning() {
       return false;
     },
-    async downloadModel(url) {
-      return {
-        id: "dl_1",
-        url,
-        fileName: "model.gguf",
-        filePath: "/mock/model.gguf",
-        totalBytes: 1000000,
-        downloadedBytes: 0,
-        status: "downloading",
-        createdAt: now()
-      };
-    },
-    async pauseDownload() {
-      return true;
-    },
-    async resumeDownload() {
-      return true;
-    },
-    async cancelDownload() {
-      return true;
-    },
-    async getDownloads() {
-      return [];
-    },
     async listLocalModels() {
       return [
         { name: "mock-model-1.gguf", path: "/mock/mock-model-1.gguf" },
@@ -500,8 +474,8 @@ function createMockApi(): DesktopApi {
       llamaLogListeners.add(listener);
       return () => llamaLogListeners.delete(listener);
     },
-    onDownloadProgress() {
-      return () => undefined;
+    onLlamaProgress(listener) {
+      return () => {};
     }
   };
 }
@@ -619,21 +593,6 @@ function createUnavailableApi(): DesktopApi {
     async isLlamaRunning() {
       throw new Error("Desktop bridge unavailable.");
     },
-    async downloadModel() {
-      throw new Error("Desktop bridge unavailable.");
-    },
-    async pauseDownload() {
-      throw new Error("Desktop bridge unavailable.");
-    },
-    async resumeDownload() {
-      throw new Error("Desktop bridge unavailable.");
-    },
-    async cancelDownload() {
-      throw new Error("Desktop bridge unavailable.");
-    },
-    async getDownloads() {
-      throw new Error("Desktop bridge unavailable.");
-    },
     async listLocalModels() {
       throw new Error("Desktop bridge unavailable.");
     },
@@ -653,6 +612,9 @@ function createUnavailableApi(): DesktopApi {
       return () => undefined;
     },
     onLlamaLog() {
+      return () => undefined;
+    },
+    onLlamaProgress() {
       return () => undefined;
     }
   };

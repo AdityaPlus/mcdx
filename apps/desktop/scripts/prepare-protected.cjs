@@ -13,6 +13,18 @@ try {
   console.error('Failed to copy bytenode runtime:', e.message);
 }
 
+// Copy icon.ico to dist
+try {
+  const iconSrc = path.join(__dirname, '../build/icon.ico');
+  const iconDest = path.join(distDir, 'icon.ico');
+  if (fs.existsSync(iconSrc)) {
+    fs.copyFileSync(iconSrc, iconDest);
+    console.log('Copied icon.ico to dist.');
+  }
+} catch (e) {
+  console.error('Failed to copy icon.ico:', e.message);
+}
+
 // Loader content
 const loaderContent = (bytecodeFile) => `
 const path = require('path');

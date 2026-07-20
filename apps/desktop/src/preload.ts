@@ -45,11 +45,6 @@ const api = {
   stopLlama: () => ipcRenderer.invoke("codenoker:stopLlama"),
   getLlamaArgs: () => ipcRenderer.invoke("codenoker:getLlamaArgs") as Promise<string[]>,
   isLlamaRunning: () => ipcRenderer.invoke("codenoker:isLlamaRunning") as Promise<boolean>,
-  downloadModel: (url: string) => ipcRenderer.invoke("codenoker:downloadModel", url),
-  pauseDownload: (id: string) => ipcRenderer.invoke("codenoker:pauseDownload", id),
-  resumeDownload: (id: string) => ipcRenderer.invoke("codenoker:resumeDownload", id),
-  cancelDownload: (id: string) => ipcRenderer.invoke("codenoker:cancelDownload", id),
-  getDownloads: () => ipcRenderer.invoke("codenoker:getDownloads"),
   listLocalModels: () => ipcRenderer.invoke("codenoker:listLocalModels") as Promise<string[]>,
   getLicenseInfo: () => ipcRenderer.invoke("codenoker:getLicenseInfo"),
   refreshLicense: () => ipcRenderer.invoke("codenoker:refreshLicense"),
@@ -68,11 +63,6 @@ const api = {
     const wrapped = (_event: unknown, payload: string) => listener(payload);
     ipcRenderer.on("codenoker:llama-log", wrapped);
     return () => ipcRenderer.removeListener("codenoker:llama-log", wrapped);
-  },
-  onDownloadProgress: (listener: (progress: any) => void) => {
-    const wrapped = (_event: unknown, payload: any) => listener(payload);
-    ipcRenderer.on("codenoker:download-progress", wrapped);
-    return () => ipcRenderer.removeListener("codenoker:download-progress", wrapped);
   }
 };
 
