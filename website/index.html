@@ -1,0 +1,190 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>CodeNoker | Your code. Your model. Your machine.</title>
+    <link rel="icon" type="image/svg+xml" href="assets/icon.ico">
+    <link rel="stylesheet" href="styles.css">
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;700;800&display=swap" rel="stylesheet">
+</head>
+<body>
+    <nav class="navbar">
+        <div class="container">
+            <div class="logo">
+                <img src="assets/icon.ico" class="logo-icon" alt="CodeNoker"/>
+                CodeNoker
+            </div>
+            <div class="nav-links" id="navLinks">
+                <a href="#features">Features</a>
+                <a href="#workflow">How it works</a>
+                <a href="#local-ai">Local AI</a>
+<!--                <a href="https://your-domain.com/docs">Documentation</a>-->
+            </div>
+            <div class="nav-actions">
+                <a href="#download" class="btn ghost hide-mobile">
+                    <svg viewBox="0 0 24 24" width="16" height="16" fill="currentColor"><path d="M19 9h-4V3H9v6H5l7 7 7-7zM5 18v2h14v-2H5z"/></svg>
+                    Download for Windows
+                </a>
+                <button class="mobile-menu-toggle" id="menuToggle" aria-label="Toggle menu">
+                    <span></span>
+                    <span></span>
+                    <span></span>
+                </button>
+            </div>
+        </div>
+    </nav>
+
+    <header class="hero">
+        <div class="container">
+            <h1>Your code. Your model. <br><span>Your machine.</span></h1>
+            <p>An autonomous coding agent that runs with local GGUF models on your PC. Build, modify, debug and understand real projects without mandatory cloud APIs or per-token billing.</p>
+
+            <div class="hero-actions">
+                <a href="#download" class="btn primary">Download for Windows</a>
+                <a href="#workflow" class="btn ghost">See how it works</a>
+            </div>
+
+            <div class="hero-preview">
+                <div class="mockup-container">
+                    <!-- Put actual app screenshot here -->
+<!--                    <div class="mockup-img">-->
+                        <img class="mockup-img" src="assets/ss.png" alt="CodeNoker"/>
+<!--                    </div>-->
+                </div>
+            </div>
+
+            <div class="hero-badges">
+                <span>Runs locally</span>
+                <span>Works with GGUF</span>
+                <span>No per-token billing</span>
+            </div>
+        </div>
+    </header>
+
+    <section id="workflow" class="workflow">
+        <div class="container">
+            <h2>From request to working code.</h2>
+            <div class="steps-grid">
+                <div class="step-card">
+                    <div class="step-num">1.</div>
+                    <h3>Open a project</h3>
+                    <p>Select any local folder to start your coding session.</p>
+                </div>
+                <div class="step-card">
+                    <div class="step-num">2.</div>
+                    <h3>Describe what you want</h3>
+                    <p>Explain the feature or bug you're working on.</p>
+                </div>
+                <div class="step-card">
+                    <div class="step-num">3.</div>
+                    <h3>CodeNoker understands</h3>
+                    <p>The agent maps your workspace and context.</p>
+                </div>
+                <div class="step-card">
+                    <div class="step-num">4.</div>
+                    <h3>Agent edits & runs</h3>
+                    <p>Watch it modify files and run terminal commands.</p>
+                </div>
+                <div class="step-card">
+                    <div class="step-num">5.</div>
+                    <h3>Review the result</h3>
+                    <p>Verify the changes and merge them into your project.</p>
+                </div>
+            </div>
+        </div>
+    </section>
+
+    <section id="features" class="features-section">
+        <div class="container">
+            <div class="feature-grid">
+                <div class="feature-card">
+                    <div class="feature-icon">⚙️</div>
+                    <div class="feature-content">
+                        <h3>Autonomous Coding</h3>
+                        <p>Inspects project, modifies files, executes commands, and debugs in real-time.</p>
+                    </div>
+                </div>
+                <div class="feature-card">
+                    <div class="feature-icon">🧩</div>
+                    <div class="feature-content">
+                        <h3>Built for Local Models</h3>
+                        <p>Integrated llama.cpp server to configure your own GGUF models easily.</p>
+                    </div>
+                </div>
+                <div class="feature-card">
+                    <div class="feature-icon">📂</div>
+                    <div class="feature-content">
+                        <h3>Workspace Intelligence</h3>
+                        <p>Maps files, dependencies, and condition in full autonomous workflows.</p>
+                    </div>
+                </div>
+                <div class="feature-card">
+                    <div class="feature-icon">👁️</div>
+                    <div class="feature-content">
+                        <h3>See what your agent is doing</h3>
+                        <p>Full execution traces, changes, and commands visible at every step.</p>
+                    </div>
+                </div>
+            </div>
+        </div>
+    </section>
+
+    <section id="pricing" class="pricing-section">
+        <div class="container">
+            <div class="pricing-layout">
+                <div class="pricing-info">
+                    <h2>Own your <br>coding agent.</h2>
+                    <p>CodeNoker is local-first software. No subscription required. You keep the models, you keep the code.</p>
+                </div>
+                <div class="pricing-card">
+                    <h3>CodeNoker Personal</h3>
+                    <p style="font-size: 0.85rem; color: var(--text-muted); margin-bottom: 1rem;">One-time license</p>
+                    <div class="price-tag">₹999 <span>/ Lifetime</span></div>
+                    <ul class="pricing-list">
+                        <li>Full CodeNoker desktop app</li>
+                        <li>Local GGUF model support</li>
+                        <li>Integrated llama.cpp server</li>
+                        <li>Autonomous coding workflows</li>
+                        <li>No mandatory subscription</li>
+                        <li>No per-token charges from CodeNoker</li>
+                    </ul>
+                    <a href="#download" class="btn primary" style="width: 100%; justify-content: center; padding: 1rem;">Download for Windows</a>
+                    <p style="font-size: 0.75rem; color: #555; text-align: center; margin-top: 1rem;">
+                        GGUF models are downloaded separately. Hardware requirements depend on the model you choose.
+                    </p>
+                </div>
+            </div>
+        </div>
+    </section>
+
+    <div class="container" style="margin-bottom: 100px;">
+        <div style="background: linear-gradient(90deg, #1a1a1a, #0d0d0d); padding: 4rem; border-radius: 24px; border: 1px solid var(--border); text-align: center;">
+            <h2 style="font-size: 2.5rem; margin-bottom: 1rem;">Build locally. Ship differently.</h2>
+            <a href="#download" class="btn ghost">Download CodeNoker for Windows</a>
+        </div>
+    </div>
+
+    <footer>
+        <div class="container">
+            <div class="footer-wrap">
+                <div class="logo" style="opacity: 0.6;">CodeNoker</div>
+                <div class="footer-links">
+                    <a href="#">Product</a>
+                    <a href="#">Documentation</a>
+                    <a href="#">Privacy</a>
+                    <a href="#">Terms</a>
+                    <a href="#">Contact</a>
+                </div>
+            </div>
+            <p style="text-align: center; margin-top: 3rem; color: #333; font-size: 0.75rem;">
+                Local-First Al software development for Windows.
+            </p>
+        </div>
+    </footer>
+
+    <script src="script.js"></script>
+</body>
+</html>

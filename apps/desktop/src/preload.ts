@@ -51,6 +51,9 @@ const api = {
   cancelDownload: (id: string) => ipcRenderer.invoke("codenoker:cancelDownload", id),
   getDownloads: () => ipcRenderer.invoke("codenoker:getDownloads"),
   listLocalModels: () => ipcRenderer.invoke("codenoker:listLocalModels") as Promise<string[]>,
+  getLicenseInfo: () => ipcRenderer.invoke("codenoker:getLicenseInfo"),
+  refreshLicense: () => ipcRenderer.invoke("codenoker:refreshLicense"),
+  openPurchase: () => ipcRenderer.invoke("codenoker:openPurchase"),
   onSnapshot: (listener: (snapshot: Snapshot) => void) => {
     const wrapped = (_event: unknown, payload: Snapshot) => listener(payload);
     ipcRenderer.on("codenoker:snapshot", wrapped);

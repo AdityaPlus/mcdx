@@ -2,15 +2,95 @@ import { app, BrowserWindow, dialog, ipcMain, Menu, shell } from "electron";
 import type { MenuItemConstructorOptions, OpenDialogOptions } from "electron";
 import path from "node:path";
 import dns from "node:dns";
-import { fileURLToPath } from "node:url";
 import fs from "node:fs";
 import http from "node:http";
 import https from "node:https";
 import crypto from "node:crypto";
+import { machineIdSync } from "node-machine-id";
 
 dns.setDefaultResultOrder("ipv4first");
 import { spawn } from "node:child_process";
 import { CodexCore } from "@codenoker/core";
+
+// --- LICENSING SYSTEM CONFIG ---
+const BASE_URL = "https://shreedevgajanankase.com/codenoker/server";
+const API_BASE = `${BASE_URL}/api.php`; // CHANGE THIS
+const LICENSE_FILE = path.join(app.getPath("userData"), "license.dat");
+
+class LicenseManager {
+  private static instance: LicenseManager;
+  private status: any = { activated: false, trial_valid: false, days_left: 0 };
+  private mid: string = "";
+
+  private constructor() {
+    try {
+      this.mid = machineIdSync();
+    } catch (e) {
+      this.mid = "UNKNOWN-" + crypto.randomBytes(4).toString("hex");
+    }
+  }
+
+  public static getInstance(): LicenseManager {
+    if (!LicenseManager.instance) {
+      LicenseManager.instance = new LicenseManager();
+    }
+    return LicenseManager.instance;
+  }
+
+  public getMachineId(): string {
+    return this.mid;
+  }
+
+  // Verify with server
+  public async syncWithServer(): Promise<any> {
+    try {
+      // First, ensure machine is registered (init trial)
+      await fetch(`${API_BASE}?action=init&machine_id=${this.mid}`);
+
+      // Get status
+      const res = await fetch(`${API_BASE}?action=status&machine_id=${this.mid}`);
+      const data = await res.json();
+
+      this.status = data;
+
+      // Local cache to allow offline launch if trial/active was recently verified
+      fs.writeFileSync(LICENSE_FILE, JSON.stringify({
+        ...data,
+        last_check: Date.now()
+      }));
+
+      return data;
+    } catch (e) {
+      // Offline fallback: check local cache
+      if (fs.existsSync(LICENSE_FILE)) {
+        try {
+           const cache = JSON.parse(fs.readFileSync(LICENSE_FILE, "utf8"));
+           // Allow offline use for 24 hours since last check
+           if (Date.now() - cache.last_check < 86400000) {
+             this.status = cache;
+             return cache;
+           }
+        } catch (err) {}
+      }
+      return this.status;
+    }
+  }
+
+  public get isAuthorized(): boolean {
+    return this.status.activated || this.status.trial_valid;
+  }
+
+  public get licenseInfo() {
+    return {
+      ...this.status,
+      machineId: this.mid,
+      purchaseUrl: `${BASE_URL}/buy.php?machine_id=${this.mid}`
+    };
+  }
+}
+
+const license = LicenseManager.getInstance();
+// -------------------------------
 import type {
   CreateProjectInput,
   CreateRunInput,
@@ -22,13 +102,12 @@ import type {
   Snapshot
 } from "@codenoker/shared";
 
-const __filename = fileURLToPath(import.meta.url);
-const __dirname = path.dirname(__filename);
 const APP_ID = "com.codenoker.desktop";
 
 let mainWindow: BrowserWindow | null = null;
 let core: CodexCore | null = null;
-let handlersRegistered = false;
+let licensingHandlersRegistered = false;
+let coreHandlersRegistered = false;
 let llamaProcess: any = null;
 let currentLlamaArgs: string[] = [];
 
@@ -103,7 +182,26 @@ process.on("unhandledRejection", (reason) => {
 
 async function bootstrap(): Promise<void> {
   try {
+    const status = await license.syncWithServer();
+    const isAuthorized = license.isAuthorized;
     await createMainWindow();
+
+    if (!isAuthorized) {
+      mainWindow?.webContents.send("codenoker:license-status", {
+        ...license.licenseInfo,
+        expired: true
+      });
+      console.log("App not authorized. Machine ID:", license.getMachineId());
+      return;
+    }
+
+    // Initialize core if authorized (Trial or Activated)
+    const dataDir = path.join(app.getPath("userData"), "app-data");
+    core = await CodexCore.create(dataDir);
+    bindCoreEvents();
+    registerIpcHandlers();
+
+    mainWindow?.webContents.send("codenoker:license-status", { activated: true });
 
     // Default initial args
     const modelsDir = getModelsDir();
@@ -114,7 +212,7 @@ async function bootstrap(): Promise<void> {
       : path.join(__dirname, "../../../models/mproj-local-model.gguf");
 
     currentLlamaArgs = [
-      "--model", fs.existsSync(modelPath) ? modelPath : "models/local-model.gguf",
+//       "--model", fs.existsSync(modelPath) ? modelPath : "models/local-model.gguf",
 //       "--mmproj", mModelPath,
       "--n-gpu-layers", "auto",
 //       "--n-cpu-moe", "40",
@@ -186,9 +284,6 @@ async function createMainWindow(): Promise<void> {
     return;
   }
 
-  const dataDir = path.join(app.getPath("userData"), "app-data");
-  core = await CodexCore.create(dataDir);
-
   mainWindow = new BrowserWindow({
     width: 1560,
     height: 980,
@@ -213,7 +308,6 @@ async function createMainWindow(): Promise<void> {
   });
 
   attachDiagnostics(mainWindow);
-  bindCoreEvents();
   registerIpcHandlers();
   Menu.setApplicationMenu(createApplicationMenu());
 
@@ -277,79 +371,83 @@ function createApplicationMenu(): Menu {
     {
       label: "File",
       submenu: [
-        {
-          label: "Open Workspace Folder...",
-          click: async () => {
-            const selected = await pickWorkspace();
-            if (selected) {
-              await shell.openPath(selected);
-            }
-          }
-        },
-        {
-          label: "Open App Data",
-          click: async () => {
-            await shell.openPath(app.getPath("userData"));
-          }
-        },
-        {
-          label: "Open Renderer Build",
-          click: async () => {
-            await shell.openPath(path.dirname(resolveRendererEntry()));
-          }
-        },
-        { type: "separator" },
+//         {
+//           label: "Open Workspace Folder...",
+//           click: async () => {
+//             const selected = await pickWorkspace();
+//             if (selected) {
+//               await shell.openPath(selected);
+//             }
+//           }
+//         },
+//         {
+//           label: "Open App Data",
+//           click: async () => {
+//             await shell.openPath(app.getPath("userData"));
+//           }
+//         },
+//         {
+//           label: "Open Renderer Build",
+//           click: async () => {
+//             await shell.openPath(path.dirname(resolveRendererEntry()));
+//           }
+//         },
+//         { type: "separator" },
         { role: "quit", label: "Exit" }
       ]
     },
-    {
-      label: "Edit",
-      submenu: [
-        { role: "undo" },
-        { role: "redo" },
-        { type: "separator" },
-        { role: "cut" },
-        { role: "copy" },
-        { role: "paste" },
-        { role: "selectAll" }
-      ]
-    },
+//     {
+//       label: "Edit",
+//       submenu: [
+//         { role: "undo" },
+//         { role: "redo" },
+//         { type: "separator" },
+//         { role: "cut" },
+//         { role: "copy" },
+//         { role: "paste" },
+//         { role: "selectAll" }
+//       ]
+//     },
     {
       label: "View",
       submenu: [
-        { role: "reload" },
-        { role: "forceReload" },
-        { role: "toggleDevTools" },
-        { type: "separator" },
-        { role: "resetZoom" },
-        { role: "zoomIn" },
-        { role: "zoomOut" },
-        { type: "separator" },
+//         { role: "reload" },
+//         { role: "forceReload" },
+//         { role: "toggleDevTools" },
+//         { type: "separator" },
+//         { role: "resetZoom" },
+//         { role: "zoomIn" },
+//         { role: "zoomOut" },
+//         { type: "separator" },
         { role: "togglefullscreen" }
       ]
     },
     {
       label: "Window",
-      submenu: [{ role: "minimize" }, { role: "zoom" }, { role: "close" }]
-    },
-    {
-      label: "Help",
       submenu: [
-        {
-          label: "Open Project Repository",
-          click: async () => {
-            const repoPath = path.resolve(path.join(__dirname, "../../.."));
-            await shell.openPath(repoPath);
-          }
-        },
-        {
-          label: "Open Developer Tools",
-          click: () => {
-            mainWindow?.webContents.openDevTools({ mode: "detach" });
-          }
-        }
+          { role: "minimize" },
+//           { role: "zoom" },
+//           { role: "close" }
       ]
-    }
+    },
+//     {
+//       label: "Help",
+//       submenu: [
+//         {
+//           label: "Open Project Repository",
+//           click: async () => {
+//             const repoPath = path.resolve(path.join(__dirname, "../../.."));
+//             await shell.openPath(repoPath);
+//           }
+//         },
+//         {
+//           label: "Open Developer Tools",
+//           click: () => {
+//             mainWindow?.webContents.openDevTools({ mode: "detach" });
+//           }
+//         }
+//       ]
+//     }
   ];
 
   return Menu.buildFromTemplate(template);
@@ -370,7 +468,27 @@ function bindCoreEvents(): void {
 }
 
 function registerIpcHandlers(): void {
-  if (handlersRegistered) {
+  if (!licensingHandlersRegistered) {
+    // Licensing Handlers (Always available)
+    ipcMain.handle("codenoker:getLicenseInfo", () => license.licenseInfo);
+
+    ipcMain.handle("codenoker:refreshLicense", async () => {
+      const status = await license.syncWithServer();
+      if (license.isAuthorized) {
+        app.relaunch();
+        app.exit();
+      }
+      return status;
+    });
+
+    ipcMain.handle("codenoker:openPurchase", () => {
+      shell.openExternal(license.licenseInfo.purchaseUrl);
+    });
+
+    licensingHandlersRegistered = true;
+  }
+
+  if (coreHandlersRegistered || !license.isAuthorized || !core) {
     return;
   }
 
@@ -523,7 +641,7 @@ function registerIpcHandlers(): void {
     core.clearBrowser();
   });
 
-  handlersRegistered = true;
+  coreHandlersRegistered = true;
 }
 
 async function pickWorkspace(): Promise<string | null> {

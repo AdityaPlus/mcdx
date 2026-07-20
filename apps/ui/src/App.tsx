@@ -133,6 +133,8 @@ export default function App() {
   const [modelUrl, setModelUrl] = useState("");
   const [activeDownloads, setActiveDownloads] = useState<Record<string, ModelDownload>>({});
   const [downloadProgress, setDownloadProgress] = useState<Record<string, DownloadProgress>>({});
+  const [licenseInfo, setLicenseInfo] = useState<{ activated: boolean; trial_valid: boolean; days_left: number; machineId: string; purchaseUrl: string } | null>(null);
+  const [activationError, setActivationError] = useState("");
   const deferredThreadSearch = useDeferredValue(threadSearch).trim().toLowerCase();
   const deferredArtifactSearch = useDeferredValue(artifactSearch).trim().toLowerCase();
   const containerRef = useRef<HTMLDivElement | null>(null);
@@ -143,41 +145,57 @@ export default function App() {
   const llamaTerminalRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
-    void desktopApi
-      .getSnapshot()
-      .then((nextSnapshot) => {
-        startTransition(() => {
-          setSnapshot(nextSnapshot);
-          const projectId = nextSnapshot.projects[0]?.id || "";
-          setSelectedProjectId((current) => current || projectId);
-          const threadId = nextSnapshot.threads.find((thread) => thread.projectId === projectId)?.id || "";
-          setSelectedThreadId((current) => current || threadId);
-          setSelectedProviderId(
-            (current) =>
-              current ||
-              nextSnapshot.settings.defaultProviderId ||
-              nextSnapshot.providers[0]?.id ||
-              ""
-          );
-          setSelectedModel(
-            (current) =>
-              current ||
-              nextSnapshot.settings.defaultModel ||
-              nextSnapshot.providers[0]?.defaultModel ||
-              ""
-          );
-          setSettingsForm({
-            pythonPath: nextSnapshot.settings.pythonPath || "",
-            preferredEditor: nextSnapshot.settings.preferredEditor || "vscode",
-            approvalPolicy: nextSnapshot.settings.approvalPolicy || "manual",
-            cachedWebAccess: nextSnapshot.settings.cachedWebAccess,
-            modelsDir: nextSnapshot.settings.modelsDir || ""
+    desktopApi.getLicenseInfo()
+      .then(info => {
+        setLicenseInfo(info);
+        const authorized = info.activated || info.trial_valid;
+        if (!authorized) return;
+
+        // Core calls - only if authorized
+        desktopApi.getSnapshot()
+          .then((nextSnapshot) => {
+            startTransition(() => {
+              setSnapshot(nextSnapshot);
+              const projectId = nextSnapshot.projects[0]?.id || "";
+              setSelectedProjectId((current) => current || projectId);
+              const threadId = nextSnapshot.threads.find((thread) => thread.projectId === projectId)?.id || "";
+              setSelectedThreadId((current) => current || threadId);
+              setSelectedProviderId(
+                (current) =>
+                  current ||
+                  nextSnapshot.settings.defaultProviderId ||
+                  nextSnapshot.providers[0]?.id ||
+                  ""
+              );
+              setSelectedModel(
+                (current) =>
+                  current ||
+                  nextSnapshot.settings.defaultModel ||
+                  nextSnapshot.providers[0]?.defaultModel ||
+                  ""
+              );
+              setSettingsForm({
+                pythonPath: nextSnapshot.settings.pythonPath || "",
+                preferredEditor: nextSnapshot.settings.preferredEditor || "vscode",
+                approvalPolicy: nextSnapshot.settings.approvalPolicy || "trusted-workspace",
+                cachedWebAccess: nextSnapshot.settings.cachedWebAccess,
+                modelsDir: nextSnapshot.settings.modelsDir || ""
+              });
+            });
+          })
+          .catch((error) => {
+            console.error("Failed to load snapshot:", error);
           });
-        });
+
+        desktopApi.getLlamaArgs().then(setLlamaArgs).catch(() => {});
+        desktopApi.listLocalModels().then(setLocalModels).catch(() => {});
+        desktopApi.getDownloads().then(dls => {
+          const map: Record<string, ModelDownload> = {};
+          dls.forEach(d => map[d.id] = d);
+          setActiveDownloads(map);
+        }).catch(() => {});
       })
-      .catch((error) => {
-        setStatusMessage(error instanceof Error ? error.message : "Failed to load snapshot.");
-      });
+      .catch(console.error);
 
     const unsubscribeSnapshot = desktopApi.onSnapshot((nextSnapshot) => {
       startTransition(() => {
@@ -203,19 +221,12 @@ export default function App() {
         setSettingsForm({
           pythonPath: nextSnapshot.settings.pythonPath || "",
           preferredEditor: nextSnapshot.settings.preferredEditor || "vscode",
-          approvalPolicy: nextSnapshot.settings.approvalPolicy || "manual",
+          approvalPolicy: nextSnapshot.settings.approvalPolicy || "trusted-workspace",
           cachedWebAccess: nextSnapshot.settings.cachedWebAccess,
           modelsDir: nextSnapshot.settings.modelsDir || ""
         });
       });
     });
-
-    // const unsubscribeEvent = desktopApi.onEvent((event) => {
-    //   startTransition(() => {
-    //     // console.log("Updating event: ", event);
-    //     setEvents((current) => [event, ...current,].slice(0, 120));
-    //   });
-    // });
 
     const unsubscribeEvent = desktopApi.onEvent((event) => {
       startTransition(() => {
@@ -230,14 +241,6 @@ export default function App() {
       setLlamaLogs((current) => [...current, log].slice(-200));
     });
 
-    void desktopApi.getLlamaArgs().then(setLlamaArgs);
-    void desktopApi.listLocalModels().then(setLocalModels);
-    void desktopApi.getDownloads().then(dls => {
-      const map: Record<string, ModelDownload> = {};
-      dls.forEach(d => map[d.id] = d);
-      setActiveDownloads(map);
-    });
-
     const unsubscribeDownload = desktopApi.onDownloadProgress((prog: any) => {
       setDownloadProgress(prev => ({ ...prev, [prog.id]: prog }));
       if (prog.status === "completed" || prog.status === "error") {
@@ -245,13 +248,18 @@ export default function App() {
           const map: Record<string, ModelDownload> = {};
           dls.forEach(d => map[d.id] = d);
           setActiveDownloads(map);
-        });
-        void desktopApi.listLocalModels().then(setLocalModels);
+        }).catch(() => {});
+        void desktopApi.listLocalModels().then(setLocalModels).catch(() => {});
       }
     });
 
     const statusInterval = setInterval(() => {
-      void desktopApi.isLlamaRunning().then(setIsLlamaServerActive);
+      // Only poll llama status if authorized
+      desktopApi.getLicenseInfo().then(info => {
+        if (info.activated || info.trial_valid) {
+          desktopApi.isLlamaRunning().then(setIsLlamaServerActive).catch(() => {});
+        }
+      });
     }, 2000);
 
     return () => {
@@ -941,7 +949,7 @@ export default function App() {
       [providerId]: result.models
     }));
     setProviderTestMessage(result.message);
-    setStatusMessage(result.message);
+//     setStatusMessage(result.message);
 
     const provider = snapshot.providers.find((entry) => entry.id === providerId);
     if (!provider) {
@@ -1083,8 +1091,119 @@ export default function App() {
     setIsEventFeedNearBottom(true);
   }
 
+  async function handleRefreshLicense() {
+    setStatusMessage("Checking for updates...");
+    try {
+      const info = await desktopApi.refreshLicense();
+      setLicenseInfo(info);
+      if (info.activated || info.trial_valid) {
+        setStatusMessage("License updated!");
+      } else {
+        setActivationError("No active license found for this machine.");
+      }
+    } catch (err) {
+      setActivationError("Failed to sync with server.");
+    }
+  }
+
+  const [showLicenseModal, setShowLicenseModal] = useState(false);
+
+  const isAuthorized = licenseInfo?.activated || licenseInfo?.trial_valid;
+
+  if (licenseInfo && !isAuthorized) {
+    return (
+      <div className="activation-screen">
+        <div className="activation-card">
+          <div className="brand-mark" style={{ width: 64, height: 64, margin: "0 auto 24px" }}>
+            <CodexMarkIcon />
+          </div>
+          <h1>Trial Expired</h1>
+          <p>Your 3-day trial of CodeNoker has ended. Please purchase a license to continue using the software.</p>
+
+          <div className="activation-field">
+            <label>Machine ID</label>
+            <div className="machine-id-box">
+              <code>{licenseInfo.machineId}</code>
+            </div>
+          </div>
+
+          <button className="activation-button" onClick={() => desktopApi.openPurchase()}>
+            Purchase License
+          </button>
+
+          <button className="ghost-button" style={{ width: "100%", marginTop: 12 }} onClick={handleRefreshLicense}>
+            I already paid (Check again)
+          </button>
+
+          {activationError && <p className="activation-error">{activationError}</p>}
+        </div>
+      </div>
+    );
+  }
+
   return (
     <div className="app-shell">
+      {showLicenseModal && licenseInfo && (
+        <div className="modal-overlay" onClick={() => setShowLicenseModal(false)}>
+          <div className="modal-content" onClick={e => e.stopPropagation()}>
+            <div className="modal-header">
+              <h2>License Management</h2>
+              <button className="close-button" onClick={() => setShowLicenseModal(false)}>×</button>
+            </div>
+            <div className="modal-body">
+              <div style={{ marginBottom: 24 }}>
+                <div style={{ fontSize: 11, color: "var(--muted)", textTransform: "uppercase", fontWeight: 700, letterSpacing: "0.05em", marginBottom: 6 }}>Current Status</div>
+                <div style={{
+                  fontSize: 18,
+                  color: licenseInfo.activated ? "var(--ok)" : "var(--warning)",
+                  fontWeight: 800,
+                  display: "flex",
+                  alignItems: "center",
+                  gap: 8
+                }}>
+                  {licenseInfo.activated ? "PRO EDITION" : "TRIAL VERSION"}
+                  {!licenseInfo.activated && <span style={{ fontSize: 13, color: "var(--muted)", fontWeight: 400 }}>({licenseInfo.days_left} days left)</span>}
+                </div>
+              </div>
+
+              <div style={{ marginBottom: 24 }}>
+                <div style={{ fontSize: 11, color: "var(--muted)", textTransform: "uppercase", fontWeight: 700, letterSpacing: "0.05em", marginBottom: 6 }}>Machine Fingerprint</div>
+                <div className="machine-id-box">
+                  <code>{licenseInfo.machineId}</code>
+                  <button
+                    className="ghost-button"
+                    style={{ padding: "4px 8px", fontSize: 11 }}
+                    onClick={() => {
+                      navigator.clipboard.writeText(licenseInfo.machineId);
+                      setActivationError("ID Copied");
+                      setTimeout(() => {
+                          setActivationError("");
+                        }, 1000);
+                    }}
+                  >
+                    Copy
+                  </button>
+                </div>
+              </div>
+
+              <div style={{ display: "grid", gap: 12 }}>
+                {!licenseInfo.activated && (
+                  <button className="activation-button" style={{ margin: 0 }} onClick={() => desktopApi.openPurchase()}>
+                    Upgrade to Pro
+                  </button>
+                )}
+
+                <button className="ghost-button" style={{ width: "100%", padding: "12px" }} onClick={handleRefreshLicense}>
+                  Check for Activation
+                </button>
+              </div>
+
+              {/*statusMessage && <p style={{ fontSize: 13, color: "var(--ok)", marginTop: 16, textAlign: "center", fontWeight: 600 }}>{statusMessage}</p>*/}
+              {activationError && <p style={{ fontSize: 13, color: "var(--danger)", marginTop: 16, textAlign: "center", fontWeight: 600 }}>{activationError}</p>}
+            </div>
+          </div>
+        </div>
+      )}
       <aside className="sidebar">
         <div className="brand-bar">
           <button className="brand-mark">
@@ -1092,7 +1211,8 @@ export default function App() {
           </button>
           <div className="brand-copy">
             <strong>CodeNoker</strong>
-            <span>{selectedProvider?.label || "Local AI"}</span>
+            {/*<span>{selectedProvider?.label || "Local Coding Agent"}</span>*/}
+            <span>Local Coding Agent</span>
           </div>
         </div>
 
@@ -1173,7 +1293,13 @@ export default function App() {
           </button>
           <div className="footer-status">
             <span>{formatBridgeLabel(bridgeMode)}</span>
-            <span>{snapshot.settings.pythonPath ? "Python ready" : "Python not detected"}</span>
+            <span
+              onClick={() => setShowLicenseModal(true)}
+              style={{ cursor: "pointer", textDecoration: "underline" }}
+              title="Manage License"
+            >
+              {licenseInfo?.activated ? "Licensed" : `Trial: ${licenseInfo?.days_left} days left`}
+            </span>
           </div>
         </div>
       </aside>
@@ -1299,14 +1425,14 @@ export default function App() {
                   <p style={{ fontSize: 13, color: "#8b949e", maxWidth: 400, textAlign: "center" }}>
                     The local AI server is not running. Start it to enable autonomous building and workspace intelligence.
                   </p>
-                  <button
+                  {/*<button
                     className="hero-project"
                     style={{ background: "#238636", color: "#fff", borderColor: "#2ea043" }}
                     onClick={handleRestartLlama}
                   >
                     <ActivityIcon />
                     <span>Start AI Server</span>
-                  </button>
+                  </button> */}
                 </div>
               )}
             </div>
@@ -1608,7 +1734,7 @@ export default function App() {
 
             {activePanel === "llama" ? (
               <section className="drawer-section">
-                <header className="drawer-header">
+                {/*<header className="drawer-header">
                   <div className="drawer-header-title">
                     <ActivityIcon />
                     <h3>Local AI Server Progress</h3>
@@ -1616,7 +1742,7 @@ export default function App() {
                   <button className="mini-icon-button" onClick={() => setActivePanel(null)}>
                     <CloseIcon />
                   </button>
-                </header>
+                </header>*/}
 
                 <div className="drawer-section-head">
                   <span>Model Management</span>
@@ -1632,12 +1758,12 @@ export default function App() {
                         readOnly
                         placeholder="Default app-data/models"
                       />
-                      <button className="ghost-button" onClick={handlePickModelsDir}>Change Folder</button>
+                      <button className="ghost-button" onClick={handlePickModelsDir}>Select Folder</button>
                     </div>
                   </div>
                 </div>
 
-                <div className="drawer-grid" style={{ marginBottom: "16px" }}>
+                {/* <div className="drawer-grid" style={{ marginBottom: "16px" }}>
                    <div className="drawer-field drawer-field-wide">
                     <span>Download Model from URL</span>
                     <div style={{ display: "flex", gap: "8px" }}>
@@ -1650,9 +1776,9 @@ export default function App() {
                       <button onClick={handleDownloadModel}>Download</button>
                     </div>
                   </div>
-                </div>
+                </div> */}
 
-                {Object.values(activeDownloads).length > 0 && (
+                {/* Object.values(activeDownloads).length > 0 && (
                   <div className="drawer-list" style={{ marginBottom: "16px" }}>
                     {Object.values(activeDownloads).map(dl => {
                       const prog = downloadProgress[dl.id] || { downloadedBytes: dl.downloadedBytes, totalBytes: dl.totalBytes, speed: 0 };
@@ -1682,7 +1808,7 @@ export default function App() {
                       );
                     })}
                   </div>
-                )}
+                ) */}
 
                 <div className="drawer-grid" style={{ marginBottom: "16px" }}>
                   <label className="drawer-field drawer-field-wide">
@@ -1783,11 +1909,11 @@ export default function App() {
                         </button>
                         <div style={{ flex: 1 }} />
                         {!isLlamaServerActive ? (
-                          <button onClick={handleRestartLlama} style={{ background: "#238636", color: "#fff", borderColor: "#2ea043" }}>
+                          <button onClick={handleRestartLlama} className="ghost-button" style={{ background: "#238636", color: "#fff", borderColor: "#2ea043" }}>
                             Start Server
                           </button>
                         ) : (
-                          <button onClick={handleStopLlama} style={{ background: "#da3633", color: "#fff", borderColor: "#f85149" }}>
+                          <button onClick={handleStopLlama} className="ghost-button" style={{ background: "#da3633", color: "#fff", borderColor: "#f85149" }}>
                             Unload Model
                           </button>
                         )}
@@ -2623,6 +2749,10 @@ function getDrawerTitle(activePanel: PanelKey): string {
     return "Workspace intelligence";
   }
 
+  if (activePanel === "llama") {
+      return "Local AI Server";
+  }
+
   return "Panel";
 }
 
@@ -2917,16 +3047,59 @@ function IconBase({ children }: { children: ReactNode }) {
 
 function CodexMarkIcon() {
   return (
-    <IconBase>
-      <path
-        d="M12 3.25a4.2 4.2 0 0 1 3.34 1.63 4.22 4.22 0 0 1 5.31 5.3A4.2 4.2 0 0 1 19 16.84 4.22 4.22 0 0 1 12 20.75a4.21 4.21 0 0 1-7-3.9 4.22 4.22 0 0 1-1.66-6.67 4.22 4.22 0 0 1 5.31-5.3A4.2 4.2 0 0 1 12 3.25Z"
-        fill="none"
-        stroke="currentColor"
-        strokeWidth="1.6"
-        strokeLinejoin="round"
-      />
-      <path d="M8.8 12h6.4M12 8.8v6.4" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" />
-    </IconBase>
+//     <IconBase>
+//       <path
+//         d="M12 3.25a4.2 4.2 0 0 1 3.34 1.63 4.22 4.22 0 0 1 5.31 5.3A4.2 4.2 0 0 1 19 16.84 4.22 4.22 0 0 1 12 20.75a4.21 4.21 0 0 1-7-3.9 4.22 4.22 0 0 1-1.66-6.67 4.22 4.22 0 0 1 5.31-5.3A4.2 4.2 0 0 1 12 3.25Z"
+//         fill="none"
+//         stroke="currentColor"
+//         strokeWidth="1.6"
+//         strokeLinejoin="round"
+//       />
+//       <path d="M8.8 12h6.4M12 8.8v6.4" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" />
+//     </IconBase>
+        <IconBase>
+          {/* Outer circle */}
+          <circle
+            cx="12"
+            cy="12"
+            r="10.5"
+            fill="none"
+            stroke="currentColor"
+            strokeWidth="0.8"
+          />
+
+          {/* Main wheel rings */}
+          <circle
+            cx="12"
+            cy="12"
+            r="7.1"
+            fill="none"
+            stroke="currentColor"
+            strokeWidth="1.4"
+          />
+          <circle
+            cx="12"
+            cy="12"
+            r="5.1"
+            fill="none"
+            stroke="currentColor"
+            strokeWidth="1"
+          />
+
+          {/* 8 spokes */}
+          <path
+            d="
+              M12 4.9V19.1
+              M4.9 12H19.1
+              M7 7L17 17
+              M17 7L7 17
+            "
+            fill="none"
+            stroke="currentColor"
+            strokeWidth="1.2"
+            strokeLinecap="butt"
+          />
+        </IconBase>
   );
 }
 
