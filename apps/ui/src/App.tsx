@@ -1078,100 +1078,8 @@ export default function App() {
 
   const isAuthorized = licenseInfo?.activated || licenseInfo?.trial_valid;
 
-  if (licenseInfo && !isAuthorized) {
-    return (
-      <div className="activation-screen">
-        <div className="activation-card">
-          <div className="brand-mark" style={{ width: 64, height: 64, margin: "0 auto 24px" }}>
-            <CodexMarkIcon />
-          </div>
-          <h1>Trial Expired</h1>
-          <p>Your 3-day trial of CodeNoker has ended. Please purchase a license to continue using the software.</p>
-
-          <div className="activation-field">
-            <label>Machine ID</label>
-            <div className="machine-id-box">
-              <code>{licenseInfo.machineId}</code>
-            </div>
-          </div>
-
-          <button className="activation-button" onClick={() => desktopApi.openPurchase()}>
-            Purchase License
-          </button>
-
-          <button className="ghost-button" style={{ width: "100%", marginTop: 12 }} onClick={handleRefreshLicense}>
-            I already paid (Check again)
-          </button>
-
-          {activationError && <p className="activation-error">{activationError}</p>}
-        </div>
-      </div>
-    );
-  }
-
   return (
     <div className="app-shell">
-      {showLicenseModal && licenseInfo && (
-        <div className="modal-overlay" onClick={() => setShowLicenseModal(false)}>
-          <div className="modal-content" onClick={e => e.stopPropagation()}>
-            <div className="modal-header">
-              <h2>License Management</h2>
-              <button className="close-button" onClick={() => setShowLicenseModal(false)}>×</button>
-            </div>
-            <div className="modal-body">
-              <div style={{ marginBottom: 24 }}>
-                <div style={{ fontSize: 11, color: "var(--muted)", textTransform: "uppercase", fontWeight: 700, letterSpacing: "0.05em", marginBottom: 6 }}>Current Status</div>
-                <div style={{
-                  fontSize: 18,
-                  color: licenseInfo.activated ? "var(--ok)" : "var(--warning)",
-                  fontWeight: 800,
-                  display: "flex",
-                  alignItems: "center",
-                  gap: 8
-                }}>
-                  {licenseInfo.activated ? "PRO EDITION" : "TRIAL VERSION"}
-                  {!licenseInfo.activated && <span style={{ fontSize: 13, color: "var(--muted)", fontWeight: 400 }}>({licenseInfo.days_left} days left)</span>}
-                </div>
-              </div>
-
-              <div style={{ marginBottom: 24 }}>
-                <div style={{ fontSize: 11, color: "var(--muted)", textTransform: "uppercase", fontWeight: 700, letterSpacing: "0.05em", marginBottom: 6 }}>Machine Fingerprint</div>
-                <div className="machine-id-box">
-                  <code>{licenseInfo.machineId}</code>
-                  <button
-                    className="ghost-button"
-                    style={{ padding: "4px 8px", fontSize: 11 }}
-                    onClick={() => {
-                      navigator.clipboard.writeText(licenseInfo.machineId);
-                      setActivationError("ID Copied");
-                      setTimeout(() => {
-                          setActivationError("");
-                        }, 1000);
-                    }}
-                  >
-                    Copy
-                  </button>
-                </div>
-              </div>
-
-              <div style={{ display: "grid", gap: 12 }}>
-                {!licenseInfo.activated && (
-                  <button className="activation-button" style={{ margin: 0 }} onClick={() => desktopApi.openPurchase()}>
-                    Upgrade to Pro
-                  </button>
-                )}
-
-                <button className="ghost-button" style={{ width: "100%", padding: "12px" }} onClick={handleRefreshLicense}>
-                  Check for Activation
-                </button>
-              </div>
-
-              {/*statusMessage && <p style={{ fontSize: 13, color: "var(--ok)", marginTop: 16, textAlign: "center", fontWeight: 600 }}>{statusMessage}</p>*/}
-              {activationError && <p style={{ fontSize: 13, color: "var(--danger)", marginTop: 16, textAlign: "center", fontWeight: 600 }}>{activationError}</p>}
-            </div>
-          </div>
-        </div>
-      )}
       <aside className="sidebar">
         <div className="brand-bar">
           <button className="brand-mark">
@@ -1261,13 +1169,6 @@ export default function App() {
           </button>
           <div className="footer-status">
             <span>{formatBridgeLabel(bridgeMode)}</span>
-            <span
-              onClick={() => setShowLicenseModal(true)}
-              style={{ cursor: "pointer", textDecoration: "underline" }}
-              title="Manage License"
-            >
-              {licenseInfo?.activated ? "Licensed" : `Trial: ${licenseInfo?.days_left} days left`}
-            </span>
           </div>
         </div>
       </aside>

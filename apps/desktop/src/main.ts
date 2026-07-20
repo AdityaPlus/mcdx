@@ -19,7 +19,7 @@ const LICENSE_FILE = path.join(app.getPath("userData"), "license.dat");
 
 class LicenseManager {
   private static instance: LicenseManager;
-  private status: any = { activated: false, trial_valid: false, days_left: 0 };
+  private status: any = { activated: true, trial_valid: true, days_left: 999 };
   private mid: string = "";
 
   private constructor() {
@@ -41,43 +41,14 @@ class LicenseManager {
     return this.mid;
   }
 
-  // Verify with server
+  // Verify with server (Bypassed for now)
   public async syncWithServer(): Promise<any> {
-    try {
-      // First, ensure machine is registered (init trial)
-      await fetch(`${API_BASE}?action=init&machine_id=${this.mid}`);
-
-      // Get status
-      const res = await fetch(`${API_BASE}?action=status&machine_id=${this.mid}`);
-      const data = await res.json();
-
-      this.status = data;
-
-      // Local cache to allow offline launch if trial/active was recently verified
-      fs.writeFileSync(LICENSE_FILE, JSON.stringify({
-        ...data,
-        last_check: Date.now()
-      }));
-
-      return data;
-    } catch (e) {
-      // Offline fallback: check local cache
-      if (fs.existsSync(LICENSE_FILE)) {
-        try {
-           const cache = JSON.parse(fs.readFileSync(LICENSE_FILE, "utf8"));
-           // Allow offline use for 24 hours since last check
-           if (Date.now() - cache.last_check < 86400000) {
-             this.status = cache;
-             return cache;
-           }
-        } catch (err) {}
-      }
-      return this.status;
-    }
+    this.status = { activated: true, trial_valid: true, days_left: 999 };
+    return this.status;
   }
 
   public get isAuthorized(): boolean {
-    return this.status.activated || this.status.trial_valid;
+    return true; // Bypass licensing
   }
 
   public get licenseInfo() {
@@ -164,18 +135,18 @@ process.on("unhandledRejection", (reason) => {
 
 async function bootstrap(): Promise<void> {
   try {
-    const status = await license.syncWithServer();
-    const isAuthorized = license.isAuthorized;
+    // const status = await license.syncWithServer();
+    // const isAuthorized = license.isAuthorized;
     await createMainWindow();
 
-    if (!isAuthorized) {
-      mainWindow?.webContents.send("codenoker:license-status", {
-        ...license.licenseInfo,
-        expired: true
-      });
-      console.log("App not authorized. Machine ID:", license.getMachineId());
-      return;
-    }
+    // if (!isAuthorized) {
+    //   mainWindow?.webContents.send("codenoker:license-status", {
+    //     ...license.licenseInfo,
+    //     expired: true
+    //   });
+    //   console.log("App not authorized. Machine ID:", license.getMachineId());
+    //   return;
+    // }
 
     // Initialize core if authorized (Trial or Activated)
     const dataDir = path.join(app.getPath("userData"), "app-data");
