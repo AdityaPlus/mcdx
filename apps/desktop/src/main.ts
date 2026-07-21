@@ -157,12 +157,12 @@ async function bootstrap(): Promise<void> {
     mainWindow?.webContents.send("codenoker:license-status", { activated: true });
 
     // Default initial args
-    const modelsDir = getModelsDir();
-    const modelPath = path.join(modelsDir, "local-model.gguf");
+//     const modelsDir = getModelsDir();
+//     const modelPath = path.join(modelsDir, "local-model.gguf");
 
-    const mModelPath = app.isPackaged
-      ? path.join(process.resourcesPath, "models", "mproj-local-model.gguf")
-      : path.join(__dirname, "../../../models/mproj-local-model.gguf");
+//     const mModelPath = app.isPackaged
+//       ? path.join(process.resourcesPath, "models", "mproj-local-model.gguf")
+//       : path.join(__dirname, "../../../models/mproj-local-model.gguf");
 
     currentLlamaArgs = [
 //       "--model", fs.existsSync(modelPath) ? modelPath : "models/local-model.gguf",
@@ -171,7 +171,7 @@ async function bootstrap(): Promise<void> {
 //       "--n-cpu-moe", "40",
       "--no-mmap",
       "--mlock",
-      "--ctx-size", "4096",
+      "--ctx-size", "128000",
       "-np", "1",
 //       "--host", "127.0.0.1",
       "--cache-type-k", "q8_0",
