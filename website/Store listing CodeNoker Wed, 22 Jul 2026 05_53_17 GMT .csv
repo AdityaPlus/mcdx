@@ -1,0 +1,192 @@
+﻿Field,Type,English
+ProductName,Text,CodeNoker
+Description,Text,"CodeNoker is a local AI coding orchestrator for Windows that lets you build, modify, understand, and debug software using compatible GGUF models running on your own computer.
+
+Open an existing project, describe what you want to build or change, and let CodeNoker work directly with your codebase. It can analyze project structure, inspect and modify files, execute development commands, assist with debugging, and iterate through coding tasks using your selected local AI model.
+
+CodeNoker includes integrated llama.cpp server management, making it easier to configure and run compatible GGUF models without relying on a mandatory cloud AI service.
+
+Key capabilities:
+
+• Autonomous coding workflows – Describe a development task and let CodeNoker inspect, edit, execute, and iterate.
+
+• Work with real projects – Open existing codebases or development projects directly from your computer.
+
+• Local AI inference – Use compatible GGUF models running locally through llama.cpp.
+
+• Integrated llama.cpp management – Select your model, configure server options, and manage the local AI server from within CodeNoker.
+
+• Workspace intelligence – Analyze project files, structure, entry points, and relevant code context.
+
+• Development tools – Allow the coding agent to work with files, execute commands, run builds and tests, and assist with debugging.
+
+• Execution visibility – Review task progress, file activity, commands, execution traces, and generated artifacts.
+
+• Local privacy – Your source code, prompts, project context, and AI interactions are processed locally when using local models and are not uploaded to CodeNoker servers.
+
+• Bring your own model – Choose a compatible GGUF coding model based on your hardware and requirements.
+
+CodeNoker is designed for developers, makers, students, and anyone who wants to explore agentic software development using AI models running on their own Windows PC.
+
+A compatible GGUF model is required and must be obtained separately. AI performance, speed, memory requirements, and coding capabilities depend on the model selected and the user's hardware."
+WhatsNew,Text,"Initial release of CodeNoker
+
+• Local AI coding-agent workflows
+• Integrated llama.cpp server management
+• Compatible GGUF model support
+• Project and workspace intelligence
+• AI-assisted file editing and code generation
+• Command execution and development workflows
+• Execution traces and artifacts
+• Local-first processing"
+ProductFeatures1,Text,Local AI coding agent
+ProductFeatures2,Text,Autonomous coding workflows
+ProductFeatures3,Text,Build and modify software projects
+ProductFeatures4,Text,Compatible GGUF model support
+ProductFeatures5,Text,Integrated llama.cpp server
+ProductFeatures6,Text,Workspace and code intelligence
+ProductFeatures7,Text,AI-assisted debugging
+ProductFeatures8,Text,File and project editing
+ProductFeatures9,Text,Build and test workflows
+ProductFeatures10,Text,Execution traces and artifacts
+ProductFeatures11,Text,
+ProductFeatures12,Text,
+ProductFeatures13,Text,
+ProductFeatures14,Text,
+ProductFeatures15,Text,
+ProductFeatures16,Text,
+ProductFeatures17,Text,
+ProductFeatures18,Text,
+ProductFeatures19,Text,
+ProductFeatures20,Text,
+ShortDescription,Text,"CodeNoker is a local AI coding orchestrator for Windows. Build, modify and debug real software projects using compatible GGUF models running locally through an integrated llama.cpp server."
+SearchTerms1,Text,AI coding agent
+SearchTerms2,Text,local AI
+SearchTerms3,Text,AI code generator
+SearchTerms4,Text,GGUF
+SearchTerms5,Text,llama.cpp
+SearchTerms6,Text,coding assistant
+SearchTerms7,Text,autonomous coding
+Applicable license terms,Text,"CODENOKER END USER LICENSE TERMS
+
+By installing or using CodeNoker, you agree to these license terms.
+
+1. LICENSE
+
+CodeNoker grants you a limited, non-exclusive, non-transferable license to install and use the software in accordance with the license or entitlement under which it was obtained.
+
+CodeNoker is licensed, not sold. All rights not expressly granted are reserved.
+
+2. PERMITTED USE
+
+You may use CodeNoker for lawful personal, educational, professional, and commercial software development purposes, subject to these terms.
+
+You are responsible for ensuring that you have the necessary rights and permissions to access, modify, process, or distribute any source code, files, data, projects, AI models, or other materials used with CodeNoker.
+
+3. RESTRICTIONS
+
+You may not:
+
+• Redistribute, resell, sublicense, rent, or commercially provide copies of CodeNoker except where expressly authorized;
+• Circumvent or interfere with licensing, activation, security, or access-control mechanisms;
+• Use CodeNoker in violation of applicable law or third-party rights.
+
+Nothing in these terms restricts rights that cannot legally be restricted under applicable law.
+
+4. LOCAL AI MODELS AND THIRD-PARTY SOFTWARE
+
+CodeNoker may operate with third-party AI models, llama.cpp, development tools, libraries, packages, repositories, and other third-party software.
+
+Such third-party components are subject to their respective licenses and terms.
+
+AI models are not necessarily included with CodeNoker and may need to be obtained separately.
+
+You are responsible for complying with the license and usage terms of any AI model or third-party software you choose to use.
+
+5. AI-GENERATED OUTPUT
+
+AI-generated code, suggestions, commands, and other output may contain errors, security vulnerabilities, inaccuracies, or unsuitable content.
+
+You are responsible for reviewing, testing, validating, and determining the suitability of AI-generated output before using or distributing it.
+
+CodeNoker does not guarantee that AI-generated output will be accurate, secure, complete, error-free, or suitable for any particular purpose.
+
+6. FILE AND COMMAND OPERATIONS
+
+CodeNoker may read, create, modify, or delete files and may execute development commands when performing tasks requested or authorized by you.
+
+You are responsible for maintaining appropriate backups and version-control history and for reviewing actions performed within your development environment.
+
+7. PRIVACY
+
+CodeNoker's core AI and project-processing functionality operates locally when using local models.
+
+Your use of CodeNoker is also subject to the CodeNoker Privacy Policy.
+
+8. DISCLAIMER
+
+To the maximum extent permitted by applicable law, CodeNoker is provided “as is” and “as available,” without warranties beyond those that cannot legally be excluded.
+
+AI model performance and functionality may vary depending on the selected model, hardware, configuration, project, and other factors.
+
+9. LIMITATION OF LIABILITY
+
+To the maximum extent permitted by applicable law, CodeNoker and its developer shall not be liable for indirect, incidental, special, consequential, or similar damages arising from use of the software, including loss of data, source code, profits, or business opportunities.
+
+Nothing in these terms excludes or limits liability where such exclusion or limitation is prohibited by applicable law.
+
+10. TERMINATION
+
+Your right to use CodeNoker may terminate if you materially violate these license terms.
+
+Upon termination, you must cease any use that is no longer authorized by your applicable license.
+
+11. CHANGES
+
+These terms may be updated where necessary to reflect changes to CodeNoker, applicable law, licensing, or services.
+
+12. CONTACT
+
+Website: https://codenoker.in
+
+Developer/Publisher: NGApp
+
+Country: India"
+Copyright,Text,© 2026 NGApp. All rights reserved. CodeNoker is proprietary mark of NGApp.
+DevelopedBy,Text,NGApp
+RequirementsMinimum1,Text,64-bit Windows 10 or Windows 11
+RequirementsMinimum2,Text,8 GB system RAM
+RequirementsMinimum3,Text,Sufficient free storage for CodeNoker and the selected GGUF model
+RequirementsMinimum4,Text,Compatible GGUF model required for local AI functionality
+RequirementsMinimum5,Text,
+RequirementsMinimum6,Text,
+RequirementsMinimum7,Text,
+RequirementsMinimum8,Text,
+RequirementsMinimum9,Text,
+RequirementsMinimum10,Text,
+RequirementsMinimum11,Text,
+RequirementsRecommended1,Text,64-bit Windows 11
+RequirementsRecommended2,Text,16 GB or more system RAM
+RequirementsRecommended3,Text,SSD storage with sufficient space for GGUF models and development projects
+RequirementsRecommended4,Text,Dedicated GPU with sufficient VRAM for the selected model
+RequirementsRecommended5,Text,
+RequirementsRecommended6,Text,
+RequirementsRecommended7,Text,
+RequirementsRecommended8,Text,
+RequirementsRecommended9,Text,
+RequirementsRecommended10,Text,
+RequirementsRecommended11,Text,
+StoreLogos1,Provide the file name only if it is in the same folder. Provide relative path to image starting with the subfolder name otherwise,
+StoreLogos2,Provide the file name only if it is in the same folder. Provide relative path to image starting with the subfolder name otherwise,
+Screenshots1,Provide the file name only if it is in the same folder. Provide relative path to image starting with the subfolder name otherwise,
+Screenshots2,Provide the file name only if it is in the same folder. Provide relative path to image starting with the subfolder name otherwise,
+Screenshots3,Provide the file name only if it is in the same folder. Provide relative path to image starting with the subfolder name otherwise,
+Screenshots4,Provide the file name only if it is in the same folder. Provide relative path to image starting with the subfolder name otherwise,
+Screenshots5,Provide the file name only if it is in the same folder. Provide relative path to image starting with the subfolder name otherwise,
+Screenshots6,Provide the file name only if it is in the same folder. Provide relative path to image starting with the subfolder name otherwise,
+Screenshots7,Provide the file name only if it is in the same folder. Provide relative path to image starting with the subfolder name otherwise,
+Screenshots8,Provide the file name only if it is in the same folder. Provide relative path to image starting with the subfolder name otherwise,
+Screenshots9,Provide the file name only if it is in the same folder. Provide relative path to image starting with the subfolder name otherwise,
+Screenshots10,Provide the file name only if it is in the same folder. Provide relative path to image starting with the subfolder name otherwise,
+HeroArts,Text,
+Trailers,Text,
