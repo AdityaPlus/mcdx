@@ -55,7 +55,6 @@
     ],
     "win": {
       "icon": "build/icon.ico",
-      "publisherName": "CodeNoker",
       "target": [
         {
           "target": "appx",
