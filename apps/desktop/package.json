@@ -1,9 +1,9 @@
 {
   "name": "@codenoker/desktop",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "private": true,
-  "description": "Windows desktop app for orchestrating local and cloud coding runs.",
-  "author": "NGXApp",
+  "description": "CodeNoker: The autonomous local AI coding agent for Windows. Run GGUF models locally with total privacy, zero latency, and no cloud subscriptions.",
+  "author": "CodeNoker",
   "license": "UNLICENSED",
   "main": "./dist/main.js",
   "scripts": {
@@ -54,7 +54,7 @@
       }
     ],
     "win": {
-      "icon": "build/icon.ico",
+      "icon": "build/icon.png",
       "target": [
         {
           "target": "appx",
@@ -86,7 +86,10 @@
       "publisherDisplayName": "NGXApp",
       "displayName": "CodeNoker",
       "applicationId": "CodeNoker",
-      "languages": ["en-US"]
+      "languages": ["en-US"],
+      "backgroundColor": "#0d0d0d",
+      "showNameOnTiles": true,
+      "artifactName": "CodeNoker-Store-${version}.${ext}"
     }
   }
 }
