@@ -89,8 +89,7 @@
       "languages": ["en-US"],
       "backgroundColor": "#0d0d0d",
       "showNameOnTiles": true,
-      "artifactName": "CodeNoker-Store-${version}.${ext}",
-      "customAppxManifest": "build/appx/AppxManifest.xml"
+      "artifactName": "CodeNoker-Store-${version}.${ext}"
     }
   }
 }
