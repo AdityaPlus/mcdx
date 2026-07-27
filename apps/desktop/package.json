@@ -1,6 +1,6 @@
 {
   "name": "@codenoker/desktop",
-  "version": "0.1.1",
+  "version": "0.1.2",
   "private": true,
   "description": "CodeNoker: The autonomous local AI coding agent for Windows. Run GGUF models locally with total privacy, zero latency, and no cloud subscriptions.",
   "author": "CodeNoker",
@@ -89,7 +89,8 @@
       "languages": ["en-US"],
       "backgroundColor": "#0d0d0d",
       "showNameOnTiles": true,
-      "artifactName": "CodeNoker-Store-${version}.${ext}"
+      "artifactName": "CodeNoker-Store-${version}.${ext}",
+      "customAppxManifest": "build/appx/AppxManifest.xml"
     }
   }
 }
