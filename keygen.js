@@ -4,7 +4,7 @@
  */
 const crypto = require('crypto');
 
-const SALT = "CN-9283-XKQP-2025-SYSTEM-v1"; // MUST MATCH main.ts
+const SALT = ""; // MUST MATCH main.ts
 
 const machineId = process.argv[2];
 
